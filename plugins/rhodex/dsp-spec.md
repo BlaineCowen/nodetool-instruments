@@ -1,0 +1,41 @@
+# RHODEX Physical-Modeling Electric Piano DSP Specification (`dsp-spec.md`)
+
+## 1. Architecture & Threading Contract
+- **Zone 1 (Pure C++20 Header-Only DSP Core):** `Source/DSP/` (`DspUtils.h`, `RhodesParameters.h`, `RhodesVoice.h`, `RhodesSynth.h`, `PreampAndCab.h`, `VintageEffects.h`). Zero JUCE headers, zero heap allocations in audio-thread calls (`noteOn`, `noteOff`, `setSustainPedal`, `setPitchBend`, `allNotesOff`, `processSample`, `processBlock`).
+- **Cached APVTS Parameters & Lock-Free MIDI/Telemetry:** All 34 `std::atomic<float>*` APVTS pointers are cached in the constructor; virtual keyboard events travel via a 256-slot SPSC ring buffer (`MidiKeyboardStateListener`); scope, peak meters (SR-invariant 80 ms decay), and vibrato lamps use lock-free `std::atomic`.
+
+## 2. Sample-Rate & Host Contract
+- **Supported Sample Rates:** 44.1, 48, 88.2, 96, 192 kHz (and live `prepare()` re-initialization).
+- **Host Edge Cases:** Guards `numChannels <= 0 || numSamples <= 0`; supports Stereo and Mono output buses (`0.5 * (L + R)` mono downmix).
+- **Latency (PDC):** Reported via `setLatencySamples(engine.getLatencySamples())` = `4` (4× pickup OS) + `4` (4× tube preamp OS) + `lookaheadSamples` (`1.5 ms` lookahead limiter, e.g., `80` samples @ 48 kHz, `296` samples @ 192 kHz). Constant across all `tubeDrive` settings.
+- **State Persistence:** `schemaVersion = 1` serialized in APVTS XML state.
+- **macOS Build Target:** `CMAKE_CXX_STANDARD 20`, `CMAKE_OSX_DEPLOYMENT_TARGET = 12.0`, Universal2 (`arm64;x86_64`).
+
+## 3. DSP Math & Signal Flow
+1. **32-Voice Physical-Modeling Harp (`RhodesVoice`, `RhodesHarp`):**
+   - 5-mode asymmetric tuning-fork: coupled steel tine fundamental + slightly detuned steel tonebar fundamental with exact operator-split compliant grommet-mount damping (fast ~0.3 s symmetric rocking drop, long singing antisymmetric fork sustain) and unitary elastic coupling rotation (natural energy exchange & beating, tuned per register, model, and key `age`), pickup reading only the tine; plus tine 2nd/3rd bending modes (bell/chime) and tonebar 2nd inharmonic woody mode (~2.38–2.58× $f_0$, off $3 f_0$).
+   - **Physical Hunt–Crossley Neoprene Hammer:** Single nonlinear contact force $F = k\,\delta^p (1 + c\,\dot{\delta})$ ($p = 2.65$) evaluated against live cantilever tine strike-point displacement and velocity, sub-stepped at $\ge 192\text{ kHz}$ during brief (~0.2–5 ms) hammer contact for exact 48/96/192 kHz invariance. Contact drives every tine mode weighted by its Euler–Bernoulli clamped-free cantilever mode shape $\phi_k(x_s)$ (plus base shear to the tonebar 2nd mode), naturally yielding shorter/brighter strikes at higher velocity or `hammerHardness` and physical phase-dependent restrike interaction on vibrating tines.
+   - **2D Elliptical Orbit & Magnetized Pole-Piece Pickup (`Oversampler4x2D`):** Orthogonal lateral tine polarization $(u_z, v_z)$ slightly detuned from vertical $(u_0, v_0)$ traces a slowly precessing 2D elliptical orbit. A 4× polyphase IIR oversampled 2D dipole field $\Phi(y, z) = (d^2 + (y + y_0)^2 + (z + z_0)^2)^{-3/2}$ with Faraday EMF $= -d\Phi/dt$ (no `tanh` displacement clamp) models the magnetized pole piece: `voicing` sets vertical offset $y_0$ (centered = hollow H2-heavy; default = H2-dominant Rhodes bark; high offset = fuller fundamental & odd harmonics) and `bark` sets axial gap distance $d$.
+   - **Amplitude-Dependent Pitch Bloom:** Instantaneous frequency shifts proportionally to smoothed live tine modal energy ($u_0^2 + v_0^2 + u_{\text{lat}}^2 + v_{\text{lat}}^2$, Duffing geometric stiffening) via hoisted base mode rotations + trig-free 2nd-order small-angle perturbation, so soft notes stay dead-in-tune while hard attacks and restrikes bloom physically with tine amplitude.
+   - **Smooth Felt Damper & Residual Tonebar Ring:** Release ramps modal decay radii along a cubic S-curve over a 10–20 ms felt contact window (register- and `release`-scaled) rather than switching in a single sample; the felt damps the tine while the tonebar retains a short residual ring that couples subtly back into the tine, alongside the filtered felt-release noise burst.
+   - Exact SR-invariant pickup smoothing (`1 - exp(-1 / (0.0113 * sr))`) and RMS energy tracking (`1 - exp(-1 / (0.00565 * sr))`) ensuring 48 kHz vs 192 kHz sustain/decay parity.
+   - **Sympathetic Harp Tine Resonance (`RhodesHarp`):** Replaces the three fixed harp-body bandpasses with a 32-tine high-Q rotation-resonator bank (MIDI 45 A2 – MIDI 76 E5) fed by the voice sum only when the sustain pedal is down (skipped when pedal is up and decayed). Drive is normalized by $(1 - r_{\text{sus}})$ for exact 44.1–192 kHz parity; releasing the sustain pedal smoothly ramps the sympathetic tines to damped decay across the stereo harp width.
+   - **Click-Free Voice Stealing:** Active stolen voices are transferred to a fixed 8-slot `stealPool` and faded via `RhodesVoice::startSteal()` (8 ms raised-cosine fade-out) in parallel with the newly struck note.
+2. **Preamp EQ, 4× Model-Dependent Drive Stage & Speaker Cabinet (`PreampAndCab.h`):**
+   - Per-sample smoothed `bass`, `mid`, `treble`, `tubeDrive` (`tau = 12 ms`) and `solidStateSm` (`tau = 15 ms`); continuous `mid` frequency/Q sweep through `0.5`; always-aligned 4× oversampling path (constant 4-sample PDC latency, click-free across all drive settings and live model switches).
+   - **Model-Dependent Drive Curve:** Stage models (`MkI73`, `MkII80`, `StudioFat`) use the warm asymmetric 12AX7/6L6 `tanh` tube curve with dynamic rectifier sag; `Suitcase75` (Peterson solid-state amp) and `DynoMyPiano` use a cleaner solid-state curve $g / (1 + g^4)^{1/4}$ with higher linear headroom, harder rail clipping knee, and minimal sag.
+   - **Procedural Minimum-Phase FIR Cabinet (`CabinetSimulator`):** Replaces the biquad cabinet chains with zero-latency uniformly partitioned overlap-save stereo FIR convolution (~21.3 ms IR: `B=64/128/256`, `P=16`, `N=1024/2048/4096` across 44.1–192 kHz). Each speaker `CabType` (`Suitcase4x12`, `Twin2x12`, `WarmStudio`) synthesizes its minimum-phase IR once in `prepare()` via folded real cepstrum combining speaker resonance, dense cone-breakup peaks/notches, closed-box panel modes or open-back cancellation ripple, off-axis HF roll-off, and a short 2.8–14.4 ms early room reflection cluster, loudness-matched to the original curves. `DirectDI` stays flat (24 Hz subsonic HP only) with zero-click 15 ms crossfade; live cab switches crossfade over 20 ms with exact L/R symmetry.
+3. **Vintage FX Rack & dB-Domain Lookahead Limiter (`VintageEffects.h`):**
+   - Per-sample smoothed parameters across Opto-LDR Vibrato (hoisted `1/tanh(1.55)`), 6-Stage Optical Phaser, Cubic Hermite power-of-two BBD Stereo Chorus, and 4-Line Hadamard FDN `VintageReverb` (upgraded to 4-point **Cubic Hermite** + unsigned power-of-two bitmask + hoisted `hpAlpha` + cached `lpAlpha`).
+   - **dB-Domain Lookahead Limiter:** 1.5 ms lookahead with O(1) fixed-capacity monotonic sliding-window peak deque, dB-domain attack (`0.5 ms`) / release (`120 ms`) smoothing, followed by an exact $C^1$ stereo-linked safety ceiling (`0.92 + 0.06 * tanh((peak - 0.92) / 0.06)`).
+   - Portable denormal flushing (`|x| < 1e-20f -> 0`, `|d| < 1e-30 -> 0`) across all feedback loops.
+
+## 4. Verification Gates (`Tests/dsp_audit_test.cpp`)
+- **Clang 23 RTSan (`-fsanitize=realtime`):** Zero real-time violations across `noteOn`, `noteOff`, `setSustainPedal`, `setPitchBend`, `allNotesOff`, `processSample`, `processBlock`.
+- **ASan + UBSan:** Zero memory or undefined-behavior errors.
+- **Multi-SR Sweep + 48 kHz vs 192 kHz Sustain/Decay Parity:** 44.1 / 48 / 88.2 / 96 / 192 kHz + live SR switch; 48k vs 192k RMS sustain decay envelope ratio closely matched (`< 1.5 dB` difference at 0.5 s & 1.0 s).
+- **Prime Block-Size Invariance:** Block sizes `{1, 3, 7, 13, 37, 113, 257, 512}` vs `4096` within `<= 1e-5`.
+- **Reset Determinism:** Identical output (`<= 1e-7`) after `reset()`.
+- **Targeted Regressions:** 33-voice steal slew bound; symmetric L/R cabinet switch regression (identical L/R transient on mono input).
+- **Silence + Chaos:** 5 s silence stays `<= 1e-7`; extreme chords/drive/Dirac chaos yields 0 NaN/Inf.
+- **Tail Latency:** `B = 64` @ 48 kHz median / p99 / max well below `1333 µs`.

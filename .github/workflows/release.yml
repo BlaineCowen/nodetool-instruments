@@ -1,0 +1,377 @@
+name: Release
+
+# Build all 15 Nodetool Instruments plugins (VST3 + Standalone on every OS, AU on
+# macOS) for macOS, Windows and Linux and attach the zips to a GitHub release.
+#
+# Push a tag like `v1.0.0` to cut a release, or run the workflow manually
+# (workflow_dispatch) to produce downloadable build artifacts without a release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macOS
+            # Universal binary: runs natively on Apple Silicon and Intel.
+            cmake_args: "-DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13"
+            build_parallel: "2"
+          - os: ubuntu-22.04
+            name: Linux
+            cmake_args: ""
+            build_parallel: "2"
+          - os: windows-2022
+            name: Windows
+            cmake_args: ""
+            build_parallel: "2"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libx11-dev libxext-dev libxinerama-dev \
+            libxrandr-dev libxcursor-dev libfreetype6-dev libfontconfig1-dev \
+            libgl1-mesa-dev libcurl4-openssl-dev
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+
+      - name: Build plugins
+        run: |
+          cmake --build build --config Release --target \
+            Strata_All \
+            DreadX_All \
+            WorldX_All \
+            PhysixPiano_All \
+            PhysixStrings_All \
+            PhysixBrass_All \
+            PhysixPercussion_All \
+            PhysixPlucked_All \
+            ChoirX_All \
+            Rhodex_All \
+            DXXX_All \
+            DRUMX_All \
+            ImpactX_All \
+            JunoX_All \
+            MoogX_All \
+            ProphetX_All \
+            BassX_All \
+            HammondX_All \
+            GuitarX_All \
+            --parallel ${{ matrix.build_parallel }}
+
+      # Local macOS builds remain ad-hoc signed by CMake so hardened DAW
+      # scanners accept them. Release artifacts need a real Developer ID
+      # signature and an Apple notarization ticket to pass Gatekeeper after
+      # they have been downloaded on another Mac.
+      - name: Sign macOS bundles for distribution
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${MACOS_CERTIFICATE:?Set the MACOS_CERTIFICATE repository secret}"
+          : "${MACOS_CERTIFICATE_PASSWORD:?Set the MACOS_CERTIFICATE_PASSWORD repository secret}"
+
+          certificate="$RUNNER_TEMP/developer-id.p12"
+          keychain="$RUNNER_TEMP/nodetool-signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true' EXIT
+
+          printf '%s' "$MACOS_CERTIFICATE" | base64 -D > "$certificate"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          security import "$certificate" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12
+          security set-key-partition-list -S apple-tool:,apple: \
+            -s -k "$keychain_password" "$keychain"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" \
+            | awk '/Developer ID Application/ { print $2; exit }')"
+          test -n "$identity" || {
+            echo "The imported certificate is not a Developer ID Application certificate" >&2
+            exit 1
+          }
+
+          while IFS= read -r -d '' bundle; do
+            codesign --force --options runtime --timestamp \
+              --keychain "$keychain" --sign "$identity" "$bundle"
+            codesign --verify --deep --strict --verbose=2 "$bundle"
+          done < <(find build/plugins -path '*/Release/*' \( -name '*.vst3' -o -name '*.component' -o -name '*.app' \) -maxdepth 6 -print0)
+
+      # ---- Package (one zip per instrument per platform) ----
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir -p dist-stage dist-zips
+
+          package_single() {
+            local zip_name="$1"
+            local dir="$2"
+            local target="$3"
+            local product="$4"
+            local base="build/plugins/${dir}/${target}_artefacts/Release"
+            local stage="dist-stage/${zip_name}-macOS"
+            mkdir -p "$stage"
+            ditto "${base}/VST3/${product}.vst3"           "${stage}/${product}.vst3"
+            ditto "${base}/AU/${product}.component"        "${stage}/${product}.component"
+            ditto "${base}/Standalone/${product}.app"      "${stage}/${product}.app"
+            ditto -c -k --keepParent "$stage" "dist-zips/${zip_name}-macOS.zip"
+          }
+
+          package_single "Strata"   "grainy"   "Strata"   "STRATA"
+          package_single "DreadX"   "dreadx"   "DreadX"   "DREADX"
+          package_single "WorldX"   "worldx"   "WorldX"   "WORLDX"
+          package_single "ChoirX"   "choirx"   "ChoirX"   "CHOIRX"
+          package_single "Rhodex"   "rhodex"   "Rhodex"   "RHODEX"
+          package_single "DXXX"     "dxxx"     "DXXX"     "DXXX"
+          package_single "DRUMX"    "drumx"    "DRUMX"    "DRUMX"
+          package_single "ImpactX"  "impactx"  "ImpactX"  "IMPACTX"
+          package_single "JunoX"    "junox"    "JunoX"    "JUNO-X 60"
+          package_single "MoogX"    "moogx"    "MoogX"    "MOOGX D"
+          package_single "ProphetX" "prophetx" "ProphetX" "PROPHET-X 5"
+          package_single "BassX"    "bassx"    "BassX"    "BassX"
+          package_single "HammondX" "hammondx" "HammondX" "HammondX B-3"
+          package_single "GuitarX"  "guitarx"  "GuitarX"  "GUITARX"
+
+          # Physix bundle (5 physical-modeling instruments)
+          stage="dist-stage/Physix-macOS"
+          mkdir -p "$stage"
+          for entry in \
+            "PhysixPiano:Physix Piano" \
+            "PhysixStrings:Physix Strings" \
+            "PhysixBrass:Physix Brass" \
+            "PhysixPercussion:Physix Percussion" \
+            "PhysixPlucked:Physix Plucked"; do
+            target="${entry%%:*}"
+            product="${entry#*:}"
+            base="build/plugins/physix/${target}_artefacts/Release"
+            ditto "${base}/VST3/${product}.vst3"           "${stage}/${product}.vst3"
+            ditto "${base}/AU/${product}.component"        "${stage}/${product}.component"
+            ditto "${base}/Standalone/${product}.app"      "${stage}/${product}.app"
+          done
+          ditto -c -k --keepParent "$stage" "dist-zips/Physix-macOS.zip"
+
+      - name: Notarize and staple macOS bundles
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_API_KEY:?Set the APPLE_API_KEY repository secret}"
+          : "${APPLE_API_KEY_ID:?Set the APPLE_API_KEY_ID repository secret}"
+          : "${APPLE_API_ISSUER_ID:?Set the APPLE_API_ISSUER_ID repository secret}"
+
+          api_key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+          printf '%s' "$APPLE_API_KEY" > "$api_key"
+
+          for archive in dist-zips/*-macOS.zip; do
+            name="$(basename "$archive" .zip)"
+            result="$RUNNER_TEMP/${name}.notary.json"
+            submit_exit=0
+            xcrun notarytool submit "$archive" --wait --output-format json \
+              --key "$api_key" --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER_ID" > "$result" || submit_exit=$?
+            cat "$result"
+            submission_id="$(jq -r '.id // empty' "$result")"
+            status="$(jq -r '.status // empty' "$result")"
+            if [[ "$submit_exit" -ne 0 || "$status" != "Accepted" ]]; then
+              if [[ -n "$submission_id" ]]; then
+                xcrun notarytool log "$submission_id" \
+                  --key "$api_key" --key-id "$APPLE_API_KEY_ID" \
+                  --issuer "$APPLE_API_ISSUER_ID" || true
+              fi
+              echo "::error::Notarization failed for ${name}: ${status:-unknown} (exit $submit_exit)"
+              exit 1
+            fi
+
+            stage="dist-stage/${name}"
+            for bundle in "$stage"/*.vst3 "$stage"/*.component "$stage"/*.app; do
+              xcrun stapler staple "$bundle"
+              xcrun stapler validate "$bundle"
+              codesign --verify --deep --strict --verbose=2 "$bundle"
+            done
+
+            # ZIP files cannot carry a stapled ticket. Recreate each archive
+            # from the now-stapled bundles for offline Gatekeeper validation.
+            rm -f "$archive"
+            ditto -c -k --keepParent "$stage" "$archive"
+          done
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p dist-stage dist-zips
+
+          package_single() {
+            local zip_name="$1"
+            local dir="$2"
+            local target="$3"
+            local product="$4"
+            local base="build/plugins/${dir}/${target}_artefacts/Release"
+            local stage="dist-stage/${zip_name}-Linux"
+            mkdir -p "$stage"
+            cp -R "${base}/VST3/${product}.vst3"     "${stage}/"
+            cp "${base}/Standalone/${product}"       "${stage}/"
+            (cd dist-stage && zip -r "../dist-zips/${zip_name}-Linux.zip" "${zip_name}-Linux")
+          }
+
+          package_single "Strata"   "grainy"   "Strata"   "STRATA"
+          package_single "DreadX"   "dreadx"   "DreadX"   "DREADX"
+          package_single "WorldX"   "worldx"   "WorldX"   "WORLDX"
+          package_single "ChoirX"   "choirx"   "ChoirX"   "CHOIRX"
+          package_single "Rhodex"   "rhodex"   "Rhodex"   "RHODEX"
+          package_single "DXXX"     "dxxx"     "DXXX"     "DXXX"
+          package_single "DRUMX"    "drumx"    "DRUMX"    "DRUMX"
+          package_single "ImpactX"  "impactx"  "ImpactX"  "IMPACTX"
+          package_single "JunoX"    "junox"    "JunoX"    "JUNO-X 60"
+          package_single "MoogX"    "moogx"    "MoogX"    "MOOGX D"
+          package_single "ProphetX" "prophetx" "ProphetX" "PROPHET-X 5"
+          package_single "BassX"    "bassx"    "BassX"    "BassX"
+          package_single "HammondX" "hammondx" "HammondX" "HammondX B-3"
+          package_single "GuitarX"  "guitarx"  "GuitarX"  "GUITARX"
+
+          stage="dist-stage/Physix-Linux"
+          mkdir -p "$stage"
+          for entry in \
+            "PhysixPiano:Physix Piano" \
+            "PhysixStrings:Physix Strings" \
+            "PhysixBrass:Physix Brass" \
+            "PhysixPercussion:Physix Percussion" \
+            "PhysixPlucked:Physix Plucked"; do
+            target="${entry%%:*}"
+            product="${entry#*:}"
+            base="build/plugins/physix/${target}_artefacts/Release"
+            cp -R "${base}/VST3/${product}.vst3"     "${stage}/"
+            cp "${base}/Standalone/${product}"       "${stage}/"
+          done
+          (cd dist-stage && zip -r "../dist-zips/Physix-Linux.zip" "Physix-Linux")
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "dist-stage", "dist-zips" | Out-Null
+
+          function Package-Single($zipName, $dir, $target, $product) {
+            $base = "build/plugins/$dir/${target}_artefacts/Release"
+            $stage = "dist-stage/$zipName-Windows"
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item -Recurse "$base/VST3/$product.vst3" "$stage/"
+            Copy-Item "$base/Standalone/$product.exe"     "$stage/"
+            Compress-Archive -Path $stage -DestinationPath "dist-zips/$zipName-Windows.zip" -Force
+          }
+
+          Package-Single "Strata"   "grainy"   "Strata"   "STRATA"
+          Package-Single "DreadX"   "dreadx"   "DreadX"   "DREADX"
+          Package-Single "WorldX"   "worldx"   "WorldX"   "WORLDX"
+          Package-Single "ChoirX"   "choirx"   "ChoirX"   "CHOIRX"
+          Package-Single "Rhodex"   "rhodex"   "Rhodex"   "RHODEX"
+          Package-Single "DXXX"     "dxxx"     "DXXX"     "DXXX"
+          Package-Single "DRUMX"    "drumx"    "DRUMX"    "DRUMX"
+          Package-Single "ImpactX"  "impactx"  "ImpactX"  "IMPACTX"
+          Package-Single "JunoX"    "junox"    "JunoX"    "JUNO-X 60"
+          Package-Single "MoogX"    "moogx"    "MoogX"    "MOOGX D"
+          Package-Single "ProphetX" "prophetx" "ProphetX" "PROPHET-X 5"
+          Package-Single "BassX"    "bassx"    "BassX"    "BassX"
+          Package-Single "HammondX" "hammondx" "HammondX" "HammondX B-3"
+          Package-Single "GuitarX"  "guitarx"  "GuitarX"  "GUITARX"
+
+          $stage = "dist-stage/Physix-Windows"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $physixTargets = @(
+            @("PhysixPiano",      "Physix Piano"),
+            @("PhysixStrings",    "Physix Strings"),
+            @("PhysixBrass",      "Physix Brass"),
+            @("PhysixPercussion", "Physix Percussion"),
+            @("PhysixPlucked",    "Physix Plucked")
+          )
+          foreach ($entry in $physixTargets) {
+            $target = $entry[0]
+            $product = $entry[1]
+            $base = "build/plugins/physix/${target}_artefacts/Release"
+            Copy-Item -Recurse "$base/VST3/$product.vst3" "$stage/"
+            Copy-Item "$base/Standalone/$product.exe"     "$stage/"
+          }
+          Compress-Archive -Path $stage -DestinationPath "dist-zips/Physix-Windows.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NodetoolInstruments-${{ matrix.name }}
+          path: dist-zips/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            ## Nodetool Instruments — ${{ github.ref_name }}
+
+            15 open-source JUCE instrument plugins (VST3 · AU · Standalone):
+
+            - **Strata** (`plugins/grainy`) — granular texture & cinematic synth
+            - **DreadX** (`plugins/dreadx`) — dark cinematic & horror synth
+            - **WorldX** (`plugins/worldx`) — physical-modeled world instruments
+            - **Physix** (`plugins/physix`) — 5 physical-modeling instruments (Piano, Strings, Brass, Percussion, Plucked)
+            - **ChoirX** (`plugins/choirx`) — formant choir synthesizer
+            - **Rhodex** (`plugins/rhodex`) — electric tine piano
+            - **DXXX** (`plugins/dxxx`) — 6-operator FM synthesizer
+            - **DRUMX** (`plugins/drumx`) — synthesized drum machine
+            - **ImpactX** (`plugins/impactx`) — cinematic percussion & impact designer
+            - **JUNO-X 60** (`plugins/junox`) — analog polyphonic synthesizer
+            - **MOOGX D** (`plugins/moogx`) — analog monosynth
+            - **PROPHET-X 5** (`plugins/prophetx`) — 5-voice analog polysynth
+            - **BassX** (`plugins/bassx`) — electric & synth bass instrument
+            - **HammondX B-3** (`plugins/hammondx`) — tonewheel organ with rotary speaker
+            - **GuitarX** (`plugins/guitarx`) — physical-modeled electric & acoustic guitar
+
+            **Download the zip(s) for your platform below, then install:**
+
+            | Platform | VST3 | AU | Standalone |
+            | --- | --- | --- | --- |
+            | macOS | `~/Library/Audio/Plug-Ins/VST3/` | `~/Library/Audio/Plug-Ins/Components/` | drag the `.app` to Applications |
+            | Windows | `C:\Program Files\Common Files\VST3\` | — | run the `.exe` |
+            | Linux | `~/.vst3/` | — | run the binary |
+
+            macOS builds are **universal** (Apple Silicon + Intel), signed with
+            a Developer ID certificate, and notarized by Apple.
