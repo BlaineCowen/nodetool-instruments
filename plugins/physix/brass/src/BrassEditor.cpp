@@ -192,7 +192,7 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
 
     keyboard_.setAvailableRange(12, 96);
     keyboard_.setLowestVisibleKey(12);
-    keyboard_.setKeyWidth(14.0f);
+    keyboard_.setOctaveForMiddleC(4);   // MIDI 12 = C0, matching the keyswitch docs
     addAndMakeVisible(keyboard_);
 
     setResizable(true, true);
@@ -301,6 +301,7 @@ void PhysixBrassAudioProcessorEditor::resized()
 
     auto body = bounds.reduced(14, 8);
     keyboard_.setBounds(body.removeFromBottom(92));
+    keyboard_.setKeyWidth(static_cast<float>(keyboard_.getWidth()) / 50.0f); // 50 white keys in 12..96
     body.removeFromBottom(8);
 
     auto midiBar = body.removeFromBottom(40).reduced(8, 6);
