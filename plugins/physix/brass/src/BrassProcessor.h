@@ -66,6 +66,19 @@ private:
     std::atomic<float>* pRoomMix_        = nullptr;
     std::atomic<float>* pMasterGain_     = nullptr;
 
+    // Articulation continuum
+    std::atomic<float>* pArtA_        = nullptr;
+    std::atomic<float>* pArtB_        = nullptr;
+    std::atomic<float>* pArtBlend_    = nullptr;
+    std::atomic<float>* pVelToBlend_  = nullptr;
+    std::atomic<float>* pMuteMorph_   = nullptr;
+    std::atomic<float>* pWah_         = nullptr;
+    std::atomic<float>* pBendRange_   = nullptr;
+    std::atomic<float>* pKeyswitches_ = nullptr;
+    std::array<std::atomic<float>*, physix_brass::kNumArtDims> pCustomArt_{};
+
+    void handleMidi(const juce::MidiMessage& msg) noexcept;
+
     physix::MidiFilePlayer::BlockEvents                  midiPlayerEvents_{};
     physix_rt::TripleBuffer<physix_brass::BrassTelemetry> telemetryBuffer_{};
     int                                                  currentPresetIndex_ = 0;

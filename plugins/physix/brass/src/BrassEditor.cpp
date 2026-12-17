@@ -57,6 +57,75 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
     initKnob(kRoomMix_,  "roomMix",        "Concert Hall", "");
     initKnob(kMaster_,   "masterGain",     "Master Gain", "");
 
+    // --- Articulation continuum strip ---
+    auto styleCombo = [](juce::ComboBox& c, juce::Colour outline)
+    {
+        c.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff171d2a));
+        c.setColour(juce::ComboBox::outlineColourId, outline);
+        c.setColour(juce::ComboBox::textColourId, juce::Colour(0xfff5f0e1));
+    };
+    for (auto* box : { &artABox_, &artBBox_ })
+    {
+        for (int i = 0; i < physix_brass::kNumNamedArts; ++i)
+        {
+            const auto n = physix_brass::kNamedArts[static_cast<size_t>(i)].name;
+            box->addItem(juce::String(n.data(), n.size()), i + 1);
+        }
+        styleCombo(*box, juce::Colour(0xff38bdf8));
+        addAndMakeVisible(*box);
+    }
+    artAAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "artA", artABox_);
+    artBAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(apvts, "artB", artBBox_);
+
+    auto styleBar = [this](juce::Slider& s, juce::Colour c)
+    {
+        s.setSliderStyle(juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 46, 18);
+        s.setColour(juce::Slider::trackColourId, c);
+        s.setColour(juce::Slider::backgroundColourId, juce::Colour(0xff1e293b));
+        s.setColour(juce::Slider::thumbColourId, juce::Colour(0xffeab308));
+        s.setColour(juce::Slider::textBoxTextColourId, juce::Colour(0xfff5f0e1));
+        s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        addAndMakeVisible(s);
+    };
+    styleBar(blendSlider_, juce::Colour(0xff38bdf8));
+    styleBar(muteSlider_, juce::Colour(0xffa78bfa));
+    styleBar(wahSlider_, juce::Colour(0xffa78bfa));
+    styleBar(velBlendSlider_, juce::Colour(0xff38bdf8));
+    blendAttach_    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "artBlend", blendSlider_);
+    muteAttach_     = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "muteMorph", muteSlider_);
+    wahAttach_      = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "wah", wahSlider_);
+    velBlendAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "velToBlend", velBlendSlider_);
+
+    auto styleLabel = [this](juce::Label& l, const juce::String& text)
+    {
+        l.setText(text, juce::dontSendNotification);
+        l.setFont(juce::FontOptions(11.5f));
+        l.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1));
+        addAndMakeVisible(l);
+    };
+    styleLabel(artLabel_, "");
+    artLabel_.setColour(juce::Label::textColourId, juce::Colour(0xfffde68a));
+    styleLabel(muteLabel_, "Mute  open / straight / cup / harmon  (CC22)");
+    styleLabel(wahLabel_, "Wah  (CC23)");
+    styleLabel(velBlendLabel_, "Velocity -> blend");
+    styleLabel(customTitle_, "CUSTOM ARTICULATION AXES");
+    customTitle_.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+    customTitle_.setColour(juce::Label::textColourId, juce::Colour(0xff94a3b8));
+
+    ksToggle_.setColour(juce::ToggleButton::textColourId, juce::Colour(0xffe2e8f0));
+    addAndMakeVisible(ksToggle_);
+    ksAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(apvts, "keyswitches", ksToggle_);
+
+    for (size_t i = 0; i < physix_brass::kNumArtDims; ++i)
+    {
+        const auto& d = physix_brass::kArtDims[i];
+        initKnob(customKnobs_[i], "art_" + juce::String(d.id.data(), d.id.size()), juce::String(d.name.data(), d.name.size()));
+        customKnobs_[i].slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 44, 14);
+        customKnobs_[i].slider.setColour(juce::Slider::rotarySliderFillColourId, juce::Colour(0xff38bdf8));
+        customKnobs_[i].label.setFont(juce::FontOptions(10.0f));
+    }
+
     // MIDI Transport Bar
     auto styleBtn = [](juce::TextButton& b, juce::Colour bg)
     {
@@ -121,14 +190,14 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
     timeLabel_.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(timeLabel_);
 
-    keyboard_.setAvailableRange(28, 96);
-    keyboard_.setLowestVisibleKey(36);
-    keyboard_.setKeyWidth(19.0f);
+    keyboard_.setAvailableRange(12, 96);
+    keyboard_.setLowestVisibleKey(12);
+    keyboard_.setKeyWidth(14.0f);
     addAndMakeVisible(keyboard_);
 
     setResizable(true, true);
-    setResizeLimits(920, 650, 1500, 960);
-    setSize(1060, 720);
+    setResizeLimits(980, 860, 1600, 1200);
+    setSize(1100, 900);
     startTimerHz(30);
 }
 
@@ -183,7 +252,21 @@ void PhysixBrassAudioProcessorEditor::paint(juce::Graphics& g)
     g.drawRoundedRectangle(midiBar.toFloat().reduced(0.5f), 8.0f, 1.0f);
 
     area.removeFromBottom(10);
-    area.removeFromTop(192);
+    area.removeFromTop(150 + 12);
+
+    // Articulation strip card
+    {
+        auto strip = area.removeFromTop(196);
+        g.setColour(juce::Colour(0xff121a26));
+        g.fillRoundedRectangle(strip.toFloat(), 8.0f);
+        g.setColour(juce::Colour(0xff1f3b57));
+        g.drawRoundedRectangle(strip.toFloat().reduced(0.5f), 8.0f, 1.0f);
+        g.setColour(juce::Colour(0xff7dd3fc));
+        g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+        g.drawText("ARTICULATION CONTINUUM   A  <->  B   (blend: CC21, keyswitches pick A)",
+                   strip.reduced(10, 8).removeFromTop(18), juce::Justification::centredLeft);
+        area.removeFromTop(10);
+    }
 
     const int gap = 10;
     const int cardW = (area.getWidth() - 2 * gap) / 3;
@@ -234,12 +317,48 @@ void PhysixBrassAudioProcessorEditor::resized()
     seekSlider_.setBounds(midiBar);
     body.removeFromBottom(10);
 
-    auto visArea = body.removeFromTop(180);
+    auto visArea = body.removeFromTop(150);
     const int halfW = (visArea.getWidth() - 10) / 2;
     phaseVis_.setBounds(visArea.removeFromLeft(halfW));
     visArea.removeFromLeft(10);
     scopeVis_.setBounds(visArea);
     body.removeFromTop(12);
+
+    // Articulation strip
+    {
+        artStrip_ = body.removeFromTop(196);
+        auto s = artStrip_.reduced(10, 8);
+        s.removeFromTop(22);
+        auto row1 = s.removeFromTop(28);
+        artABox_.setBounds(row1.removeFromLeft(170));
+        row1.removeFromLeft(8);
+        artBBox_.setBounds(row1.removeFromRight(170));
+        row1.removeFromRight(8);
+        blendSlider_.setBounds(row1);
+        s.removeFromTop(4);
+        auto row2 = s.removeFromTop(24);
+        artLabel_.setBounds(row2.removeFromLeft(300));
+        ksToggle_.setBounds(row2.removeFromRight(140));
+        velBlendSlider_.setBounds(row2.removeFromRight(170));
+        velBlendLabel_.setBounds(row2.removeFromRight(110));
+        s.removeFromTop(2);
+        auto row3 = s.removeFromTop(22);
+        muteLabel_.setBounds(row3.removeFromLeft(255));
+        muteSlider_.setBounds(row3.removeFromLeft(row3.getWidth() * 3 / 5).reduced(0, 2));
+        row3.removeFromLeft(10);
+        wahLabel_.setBounds(row3.removeFromLeft(80));
+        wahSlider_.setBounds(row3.reduced(0, 2));
+        s.removeFromTop(2);
+        customTitle_.setBounds(s.removeFromTop(14));
+        const int kw = s.getWidth() / physix_brass::kNumArtDims;
+        for (size_t i = 0; i < customKnobs_.size(); ++i)
+        {
+            auto cell = s.removeFromLeft(kw);
+            customKnobs_[i].label.setBounds(cell.removeFromTop(13));
+            customKnobs_[i].slider.setBounds(cell);
+        }
+        body.removeFromTop(10);
+    }
 
     const int gap = 10;
     const int cardW = (body.getWidth() - 2 * gap) / 3;
@@ -269,6 +388,15 @@ void PhysixBrassAudioProcessorEditor::timerCallback()
     scopeVis_.setTelemetry(t);
 
     const juce::String noteName = juce::MidiMessage::getMidiNoteName(t.lastMidiNote, true, true, 4);
+    {
+        const auto an = physix_brass::kNamedArts[static_cast<size_t>(std::clamp(t.articulationA, 0, physix_brass::kNumNamedArts - 1))].name;
+        const auto bn = physix_brass::kNamedArts[static_cast<size_t>(std::clamp(t.articulationB, 0, physix_brass::kNumNamedArts - 1))].name;
+        artLabel_.setText("Playing: " + juce::String(an.data(), an.size()) + "  ->  "
+                          + juce::String(bn.data(), bn.size()) + "  @ " + juce::String(t.articulationBlend, 2),
+                          juce::dontSendNotification);
+        auto* ksParam = processor_.getAPVTS().getRawParameterValue("keyswitches");
+        keyboard_.setKeyswitches(ksParam != nullptr && ksParam->load() > 0.5f, 12, t.articulationA);
+    }
     telemetryLabel_.setText("Voices: " + juce::String(t.activeVoices)
                             + " | " + noteName
                             + " | p=" + juce::String(t.borePressure, 2)

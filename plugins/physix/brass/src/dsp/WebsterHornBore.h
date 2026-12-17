@@ -58,6 +58,12 @@ public:
         cachedPhaseF0_    = -1.0;
         cachedPhasePole_  = -1.0;
         cachedReedPhaseF0_ = -1.0;
+        gapAlpha_         = physix_rt::expSmoothAlpha(0.0025, fs_);
+        followAlpha_      = physix_rt::expSmoothAlpha(0.025, fs_);
+        swellPole_        = physix_rt::expDecayPole(0.9, fs_);
+        kickPole_         = physix_rt::expDecayPole(0.005, fs_);
+        settlePole_       = physix_rt::expDecayPole(0.035, fs_);
+        cachedSlurGlideSec_ = -1.0;
         const int maxDelay = static_cast<int>(fs_ / 28.0) + 128;
         boreFwd_.prepare(maxDelay);
         boreRev_.prepare(maxDelay);
@@ -103,6 +109,8 @@ public:
         itLastFrac_  = 0.0;
         learnedIntonation_.fill(1.0);
         rng_         = profile_.rngSeed | 1u;
+        resetArticulationState();
+        art_ = kNeutralArt;
     }
 
     void setPlayerProfile(const BrassPlayerProfile& profile) noexcept
@@ -111,8 +119,34 @@ public:
         rng_     = profile.rngSeed | 1u;
     }
 
-    void noteOn(int midiNote, double velocity01, double startF0, const BrassParams& params)
+    void noteOn(int midiNote, double velocity01, double startF0, const BrassParams& params,
+                const ArtVector& art = kNeutralArt)
     {
+        // Re-articulating a bore that is still sounding: a tongue harder than
+        // neutral stops the air first (measured: about -20 dB for ~18 ms).
+        const bool sounding = energy_ >= 1.0e-6;
+        latchArticulation(art);
+        noteClock_      = 0;
+        gestureSamples_ = 0;
+        relShorten_     = 0.0;
+        slurGlideActive_ = false;
+        kickCents_ = settleCents_ = 0.0;
+        shakePhase_ = flutterPhase_ = growlPhase_ = 0.0;
+        scoopSemi_  = -5.0 * std::clamp(art[kArtScoop], 0.0, 1.0);
+        scoopTotal_ = std::max<int64_t>(1, static_cast<int64_t>((0.08 + 0.17 * std::clamp(art[kArtScoop], 0.0, 1.0)) * fs_));
+        // Hold the bottom of the scoop while the note speaks, so the bend is heard.
+        scoopHold_  = static_cast<int64_t>(0.8 * params.attackSec * attMul_ * fs_);
+        if (sounding && tongueExcess_ > 0.0)
+        {
+            gapSamples_   = std::max(1, static_cast<int>(tongueExcess_ * 0.018 * fs_));
+            gapFloor_     = std::pow(0.1, tongueExcess_);
+            pendingBurst_ = burstLevel_;
+        }
+        else
+        {
+            gapSamples_ = 0;
+        }
+
         midiNote_   = midiNote;
         velocity_   = std::clamp(velocity01, 0.08, 1.0);
         targetF0_   = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
@@ -131,7 +165,8 @@ public:
         vibEnv_      = 0.0;
         vibPhase_    = profile_.vibStartPhase;
         driftPhase_  = profile_.vibStartPhase * 0.67;
-        attackBurst_ = 1.0;
+        if (gapSamples_ == 0)
+            attackBurst_ = burstLevel_;   // otherwise the burst fires when the tongue releases
 
         const double spread = std::clamp(params.ensembleSpread, 0.0, 1.0);
         onsetWait_ = static_cast<int>(profile_.attackDelaySec * spread * fs_);
@@ -152,12 +187,81 @@ public:
 
     void noteOff() noexcept
     {
-        noteHeld_ = false;
+        if (noteHeld_ && gestureSamples_ == 0)
+            beginRelease();
     }
 
-    double step(const BrassParams& params) noexcept
+    // Lip slur onto a new note on the SAME bore: no new voice, breath carries
+    // through. Legato sets how much the air dips (-20 dB tongued .. -3 dB slur,
+    // measured on real players); glide sets the pitch path (6 ms jump with a
+    // measured overshoot .. smeared 250 ms portamento).
+    void slurTo(int midiNote, double velocity01, const ArtVector& art)
+    {
+        const double prevF0 = targetF0_;
+        latchArticulation(art);
+        const double l = std::clamp(art[kArtLegato], 0.0, 1.0);
+        const double g = std::clamp(art[kArtGlide], 0.0, 1.0);
+
+        midiNote_ = midiNote;
+        velocity_ = std::clamp(velocity01, 0.08, 1.0);
+        targetF0_ = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
+        intonation_   = learnedIntonation_[static_cast<size_t>(std::clamp(midiNote, 0, 127))];
+        itBp1_ = itBp2_ = 0.0;
+        itPrev_       = 0.0;
+        itSinceCross_ = -1.0;
+        learnFreeze_  = static_cast<int>(0.06 * fs_);
+
+        const double interval = 12.0 * std::log2(targetF0_ / std::max(1.0, prevF0));
+        const double dir      = interval >= 0.0 ? 1.0 : -1.0;
+        kickCents_   = dir * std::min(100.0, 25.0 * std::abs(interval)) * (1.0 - g);
+        settleCents_ = dir * 15.0 * (1.0 - g);
+
+        const double glideSec = 0.006 * std::pow(0.25 / 0.006, g);
+        if (std::abs(glideSec - cachedSlurGlideSec_) > 1.0e-9)
+        {
+            cachedSlurGlideSec_ = glideSec;
+            slurGlideAlpha_     = physix_rt::expSmoothAlpha(glideSec, fs_);
+        }
+        slurGlideActive_ = true;
+
+        // At low legato the change is articulated by the tongue setting (same floor as
+        // a tongued repeat); at full legato only the air dip of a lip slur is left.
+        const double tongueFloorDb = std::min(-7.0, -20.0 * tongueExcess_);
+        gapSamples_   = std::max(1, static_cast<int>((0.018 + (0.012 - 0.018) * l) * fs_));
+        gapFloor_     = std::pow(10.0, (tongueFloorDb + (-7.0 - tongueFloorDb) * l) / 20.0);   // -7 dB reads ~-3 dB
+        pendingBurst_ = burstLevel_ + (0.35 - burstLevel_) * l;
+
+        noteHeld_       = true;
+        noteClock_      = 0;
+        gestureSamples_ = 0;
+        relShorten_     = 0.0;
+        scoopSemi_      = 0.0;
+    }
+
+    // A new tongued note stops this (releasing) note: the tongue cuts the air.
+    void tongueStop(double amount) noexcept
+    {
+        if (!noteHeld_)
+            relShorten_ = std::max(relShorten_, std::clamp(amount, 0.0, 1.0));
+    }
+
+    bool isGesturing() const noexcept { return gestureSamples_ > 0; }
+
+    // The next note of the line interrupts a fall/doit still in progress.
+    void cutGesture() noexcept
+    {
+        if (gestureSamples_ > 0)
+        {
+            gestureSamples_ = 0;
+            noteHeld_       = false;
+            relShorten_     = std::max(relShorten_, 0.6);
+        }
+    }
+
+    double step(const BrassParams& params, const LiveControls& live = LiveControls{}) noexcept
     {
         const double spread = std::clamp(params.ensembleSpread, 0.0, 1.0);
+        ++noteClock_;
 
         // Staggered orchestral breath onset
         if (onsetWait_ > 0)
@@ -167,13 +271,54 @@ public:
                 return 0.0;
         }
 
+        // Self-terminating (staccato) notes: the gate closes on its own.
+        if (noteHeld_ && gateSamples_ > 0 && gestureSamples_ == 0 && noteClock_ >= gateSamples_)
+            beginRelease();
+
+        // Release gesture (fall / doit): the note keeps blowing while it bends away.
+        double gestureU = 0.0;
+        if (gestureSamples_ > 0)
+        {
+            gestureU = 1.0 - static_cast<double>(gestureSamples_) / static_cast<double>(gestureTotal_);
+            gestureULast_ = gestureU;
+            if (--gestureSamples_ == 0)
+                noteHeld_ = false;
+        }
+
         // 1. Breath pressure envelope (expressive brass/woodwind attack & release; cached exp)
         const bool active      = noteHeld_ && (onsetWait_ == 0);
-        const double targetEnv = active ? 1.0 : 0.0;
-        double envAlpha = 0.0;
-        if (targetEnv > breathEnv_)
+        double targetEnv = active ? 1.0 : 0.0;
+        bool gapping = false;
+        if (active)
         {
-            const double attSec = std::max(0.008, params.attackSec * (0.85 + 0.30 * spread));
+            if (accentState_ != 0.0 || susLevel_ != 1.0)
+            {
+                targetEnv = susLevel_ + accentState_;
+                accentState_ = physix_rt::flushDenormal(accentState_ * accentPole_);
+            }
+            if (swellState_ > 0.0)
+            {
+                targetEnv *= 1.0 - swellState_;
+                swellState_ = physix_rt::flushDenormal(swellState_ * swellPole_);
+            }
+            if (gestureTotal_ > 0 && gestureSamples_ > 0)
+                targetEnv *= 1.0 - gestureU * gestureU;
+            if (gapSamples_ > 0)
+            {
+                targetEnv *= gapFloor_;
+                gapping = true;
+                if (--gapSamples_ == 0)
+                    attackBurst_ = pendingBurst_;   // the tongue releases: consonant burst
+            }
+        }
+        double envAlpha = 0.0;
+        if (gapping)
+        {
+            envAlpha = gapAlpha_;
+        }
+        else if (targetEnv > breathEnv_)
+        {
+            const double attSec = std::max(0.008, params.attackSec * attMul_ * (0.85 + 0.30 * spread));
             if (std::abs(attSec - cachedAttSec_) > 1.0e-6)
             {
                 cachedAttSec_ = attSec;
@@ -181,9 +326,15 @@ public:
             }
             envAlpha = attackAlpha_;
         }
+        else if (active && shapedEnv_)
+        {
+            envAlpha = followAlpha_;
+        }
         else
         {
-            const double relSec = std::max(0.025, params.releaseSec);
+            double relSec = std::max(0.025, params.releaseSec);
+            if (relShorten_ > 0.0)
+                relSec = std::max(0.008, relSec * std::pow(std::min(1.0, 0.012 / relSec), relShorten_));
             if (std::abs(relSec - cachedRelSec_) > 1.0e-6)
             {
                 cachedRelSec_ = relSec;
@@ -197,7 +348,13 @@ public:
         attackBurst_ = physix_rt::flushDenormal(attackBurst_ * attackBurstDecay_);
 
         // 2. Smooth trombone slide / portamento glide in log-frequency space
-        if (params.slideGlideSec > 0.001)
+        if (slurGlideActive_)
+        {
+            currentF0_ += slurGlideAlpha_ * (targetF0_ - currentF0_);
+            if (std::abs(currentF0_ - targetF0_) < 1.0e-4 * targetF0_)
+                slurGlideActive_ = false;
+        }
+        else if (params.slideGlideSec > 0.001)
         {
             const double gSec = std::max(0.002, params.slideGlideSec);
             if (std::abs(gSec - cachedGlideSec_) > 1.0e-6)
@@ -222,10 +379,81 @@ public:
 
         const double slowDriftCents = std::sin(driftPhase_) * 2.4 * spread;
         const double totalCents     = profile_.detuneCents * spread + slowDriftCents;
-        const double vibSemi        = (params.vibratoDepth > 1.0e-6 && vibEnv_ > 1.0e-6)
-                                          ? (std::sin(vibPhase_) * params.vibratoDepth * vibEnv_)
+        const double vibDepth       = params.vibratoDepth * art_[kArtVibrato];
+        const double vibSemi        = (vibDepth > 1.0e-6 && vibEnv_ > 1.0e-6)
+                                          ? (std::sin(vibPhase_) * vibDepth * vibEnv_)
                                           : 0.0;
-        const double f0 = std::clamp(currentF0_ * std::exp2((vibSemi + totalCents * 0.01) * (1.0 / 12.0)),
+
+        // Articulation pitch gestures (semitones on top of vibrato and drift)
+        double extraSemi   = 0.0;
+        double pressureMul = 1.0;
+        double noiseMul    = 1.0;
+        bool   pitchMoving = false;
+        if (scoopSemi_ != 0.0)
+        {
+            // Lip up from below along a smooth (1-u)^2 curve, landing exactly on time.
+            const double u = std::clamp(static_cast<double>(noteClock_ - scoopHold_) / static_cast<double>(scoopTotal_), 0.0, 1.0);
+            extraSemi += scoopSemi_ * (1.0 - u) * (1.0 - u);
+            if (u >= 1.0) scoopSemi_ = 0.0;
+            pitchMoving = true;
+        }
+        if (kickCents_ != 0.0 || settleCents_ != 0.0)
+        {
+            extraSemi += 0.01 * (kickCents_ + settleCents_);
+            kickCents_   = std::abs(kickCents_)   < 1.0e-3 ? 0.0 : kickCents_ * kickPole_;
+            settleCents_ = std::abs(settleCents_) < 1.0e-3 ? 0.0 : settleCents_ * settlePole_;
+            pitchMoving = true;
+        }
+        if (gestureTotal_ > 0 && (gestureSamples_ > 0 || !noteHeld_))
+        {
+            const double u = noteHeld_ ? gestureU : gestureULast_;
+            extraSemi += gestureBend_ < 0.0 ? -12.0 * (-gestureBend_) * std::pow(u, 1.8)
+                                            :   7.0 * gestureBend_    * std::pow(u, 1.5);
+            noiseMul  *= 1.0 + 1.5 * u;
+            pitchMoving = true;
+        }
+        const double shakeIn = std::min(1.0, static_cast<double>(noteClock_) / (0.15 * fs_));
+        const double shake = std::clamp(art_[kArtShake] * shakeIn * shakeIn * (3.0 - 2.0 * shakeIn) + live.shake, 0.0, 1.0);
+        if (shake > 1.0e-6)
+        {
+            shakePhase_ += kTwoPi * (6.0 + 3.0 * shake) / fs_;
+            if (shakePhase_ > kTwoPi) shakePhase_ -= kTwoPi;
+            const double k = 1.0 + 7.0 * shake;
+            extraSemi += 3.0 * shake * (0.5 + 0.5 * std::tanh(k * std::sin(shakePhase_)) / std::tanh(k));
+            pitchMoving = true;
+        }
+        const double flutter = std::clamp(art_[kArtFlutter] + live.flutter, 0.0, 1.0);
+        if (flutter > 1.0e-6)
+        {
+            // Rolled tongue interrupts the air ~23 times a second, slightly irregular.
+            flutterPhase_ += kTwoPi * 23.0 * (1.0 + 0.12 * std::sin(driftPhase_ * 3.1)) / fs_;
+            if (flutterPhase_ > kTwoPi) flutterPhase_ -= kTwoPi;
+            const double closure = 0.5 + 0.5 * std::tanh(3.0 * std::sin(flutterPhase_));
+            pressureMul *= (1.0 - 0.85 * flutter * closure) / (1.0 - 0.425 * flutter);
+            noiseMul    *= 1.0 + 2.5 * flutter * closure;
+        }
+        const double growl = std::clamp(art_[kArtGrowl] + live.growl, 0.0, 1.0);
+        if (growl > 1.0e-6)
+        {
+            // Singing/growling into the horn: audio-rate roughness on the breath.
+            growlPhase_ += kTwoPi * (88.0 + 9.0 * std::sin(driftPhase_ * 2.3)) / fs_;
+            if (growlPhase_ > kTwoPi) growlPhase_ -= kTwoPi;
+            pressureMul *= 1.0 + growl * (0.32 * std::sin(growlPhase_) + 0.25 * noiseLp_);
+            noiseMul    *= 1.0 + 1.8 * growl;
+        }
+        halfValve_ = std::clamp(art_[kArtHalfValve] + live.halfValve, 0.0, 1.0);
+        if (halfValve_ > 1.0e-6)
+        {
+            extraSemi -= 0.35 * halfValve_;
+            noiseMul  *= 1.0 + 3.0 * halfValve_;
+        }
+        if (live.bendSemis != 0.0)
+            extraSemi += live.bendSemis;
+
+        double semis = vibSemi + totalCents * 0.01;
+        if (extraSemi != 0.0)
+            semis += extraSemi;
+        const double f0 = std::clamp(currentF0_ * std::exp2(semis * (1.0 / 12.0)),
                                      30.0, 3200.0);
 
         // 4. Resolve effective instrument profile (BrassEnsemble auto-voicing by register)
@@ -241,12 +469,16 @@ public:
         rng_ = rng_ * 1664525u + 1013904223u;
         const double white = (static_cast<double>(rng_ & 0xFFFFu) / 32768.0) - 1.0;
         noiseLp_ = physix_rt::flushDenormal(noiseLp_ + noiseLpAlpha_ * (white - noiseLp_));
-        const double breathNoise = noiseLp_ * (0.45 + 1.35 * attackBurst_);
+        double breathNoise = noiseLp_ * (0.45 + 1.35 * attackBurst_);
+        if (noiseMul != 1.0)
+            breathNoise *= noiseMul;
 
         // Subtle air-support swell
         const double airMod = 1.0 + 0.045 * std::cos(driftPhase_ * 1.15);
-        const double pMouth = std::clamp(params.breathPressure, 0.10, 1.40)
-                            * (0.45 + 0.65 * velocity_) * breathEnv_ * airMod;
+        double pMouth = std::clamp(params.breathPressure, 0.10, 1.40)
+                      * (0.45 + 0.65 * velocity_) * breathEnv_ * airMod;
+        if (pressureMul != 1.0 || live.dynamics != 1.0)
+            pMouth = std::min(2.4, pMouth * pressureMul * live.dynamics);
 
         double bellRadiated = 0.0;
         const double f0Bore = f0 * intonation_;
@@ -263,8 +495,12 @@ public:
         {
             bellRadiated = stepBrass(effInst, pMouth, f0Bore, params, breathNoise);
         }
+        if (halfValve_ > 1.0e-6)
+            bellRadiated *= 1.0 - 0.45 * halfValve_;
 
-        trackIntonation(bellRadiated, f0);
+        // Don't let pitch gestures retune the bore or poison the per-note table.
+        if (learnFreeze_ > 0) --learnFreeze_;
+        trackIntonation(bellRadiated, f0, !pitchMoving && shake <= 1.0e-6, learnFreeze_ == 0 && !pitchMoving);
 
         // Final output DC blocker & energy meter (SR-invariant)
         const double outHp = physix_rt::flushDenormal(bellRadiated - outDcX_ + outDcPole_ * outDcY_);
@@ -289,7 +525,7 @@ private:
     // register). Like a player adjusting the embouchure, this loop measures the
     // real period with a fundamental band-pass + zero crossings and slowly
     // corrects the bore length. The result is remembered per MIDI note.
-    void trackIntonation(double x, double f0Target) noexcept
+    void trackIntonation(double x, double f0Target, bool adapt, bool learn) noexcept
     {
         // TPT state-variable band-pass centred on the target fundamental (cached tan)
         if (std::abs(f0Target - cachedItF0_) > 1.0e-3)
@@ -314,17 +550,74 @@ private:
                 const double period   = itSinceCross_ - 1.0 + frac + (1.0 - itLastFrac_);
                 const double expected = fs_ / f0Target;
                 const double ratio    = expected / std::max(1.0, period); // measured f / target f
-                if (ratio > 0.84 && ratio < 1.19)
+                if (adapt && ratio > 0.84 && ratio < 1.19)
                 {
                     intonation_ *= std::pow(ratio, -0.35);
                     intonation_  = std::clamp(intonation_, 0.86, 1.08);
-                    if (noteHeld_) learnedIntonation_[static_cast<size_t>(std::clamp(midiNote_, 0, 127))] = intonation_;
+                    if (noteHeld_ && learn) learnedIntonation_[static_cast<size_t>(std::clamp(midiNote_, 0, 127))] = intonation_;
                 }
             }
             itSinceCross_ = 0.0;
             itLastFrac_   = frac;
         }
         itPrev_ = y;
+    }
+
+    void resetArticulationState() noexcept
+    {
+        noteClock_ = 0; gateSamples_ = 0;
+        gestureSamples_ = 0; gestureTotal_ = 0; gestureBend_ = 0.0;
+        gapSamples_ = 0; gapFloor_ = 1.0; pendingBurst_ = 1.0;
+        accentState_ = 0.0; susLevel_ = 1.0; swellState_ = 0.0;
+        attMul_ = 1.0; burstLevel_ = 1.0; tongueExcess_ = 0.0; shapedEnv_ = false;
+        relShorten_ = 0.0;
+        scoopSemi_ = 0.0; kickCents_ = 0.0; settleCents_ = 0.0;
+        slurGlideActive_ = false;
+        shakePhase_ = flutterPhase_ = growlPhase_ = 0.0;
+        halfValve_ = 0.0; learnFreeze_ = 0; gestureULast_ = 0.0; scoopTotal_ = 1; scoopHold_ = 0;
+    }
+
+    // Turn an articulation vector into this note's envelope and gesture state.
+    // Every mapping is exact at the neutral point (factors of 1.0, offsets of 0).
+    void latchArticulation(const ArtVector& art) noexcept
+    {
+        art_ = art;
+        const double tongue = std::clamp(art[kArtTongue], 0.0, 1.0);
+        tongueExcess_ = std::max(0.0, (tongue - 0.5) * 2.0);
+        attMul_       = std::exp2((0.5 - tongue) * 2.6);   // 0.38x .. 2.5x the attack knob
+        burstLevel_   = 2.0 * tongue;                      // consonant strength
+        const double accent  = std::clamp(art[kArtAccent], 0.0, 1.0);
+        const double sustain = std::clamp(art[kArtSustain], 0.05, 1.0);
+        susLevel_    = sustain;
+        accentState_ = (1.0 + 0.8 * accent) - sustain;     // decays to the sustain level
+        if (accentState_ != 0.0)
+            accentPole_ = physix_rt::expDecayPole(0.10 + 0.25 * sustain, fs_);
+        swellState_  = 0.6 * std::clamp(art[kArtSwell], 0.0, 1.0);
+        shapedEnv_   = accentState_ != 0.0 || sustain != 1.0 || swellState_ > 0.0;
+        const double len = std::clamp(art[kArtLength], 0.0, 1.0);
+        gateSamples_ = len > 1.0e-6 ? static_cast<int64_t>(0.05 * std::pow(len, -1.5) * fs_) : 0;
+        gestureTotal_ = 0;
+        gestureULast_ = 0.0;
+        gestureBend_  = std::clamp(art[kArtBend], -1.0, 1.0);
+    }
+
+    void beginRelease() noexcept
+    {
+        const double heldSec   = static_cast<double>(noteClock_) / fs_;
+        // A tongued note is stopped by the tongue, abruptly; only notes held past
+        // ~250 ms keep a breath tail (measured on real players, FINDINGS.md).
+        const double shortHeld = std::clamp(1.0 - (heldSec - 0.25) / 0.5, 0.0, 1.0);
+        relShorten_ = std::clamp(art_[kArtLength] + std::min(1.0, 1.6 * tongueExcess_) * shortHeld, 0.0, 1.0);
+        if (std::abs(gestureBend_) > 1.0e-6)
+        {
+            gestureTotal_   = std::max<int64_t>(1, static_cast<int64_t>(std::abs(gestureBend_) * 0.7 * fs_));
+            gestureSamples_ = gestureTotal_;
+            shapedEnv_      = true;
+        }
+        else
+        {
+            noteHeld_ = false;
+        }
     }
 
     // Instrument-specific geometric & acoustic parameters for Webster's Horn Equation
@@ -413,7 +706,9 @@ private:
         const auto geom = geometryForBrass(inst, params.flareBright);
 
         // Bell reflection low-pass cutoff (cached exp & phase delay)
-        const double bellFc    = std::clamp(geom.bellCutoffHz, 280.0, 0.38 * fs_);
+        // Half valve: a partly closed valve is a lossy, darker bore.
+        const double hvBell   = halfValve_ > 1.0e-6 ? 1.0 - 0.45 * halfValve_ : 1.0;
+        const double bellFc    = std::clamp(geom.bellCutoffHz * hvBell, 280.0, 0.38 * fs_);
         const double bellAlpha = getBellAlphaCached(bellFc);
         const double bellPole  = 1.0 - bellAlpha;
 
@@ -482,7 +777,8 @@ private:
         const double bellHighPass = pAtBell - bellLp_;
 
         // Low frequencies reflect back into the bore (SR-invariant ~6 Hz DC blocker)
-        const double reflGain = noteHeld_ ? geom.reflGain : (geom.reflGain * 0.88);
+        double reflGain = noteHeld_ ? geom.reflGain : (geom.reflGain * 0.88);
+        if (halfValve_ > 1.0e-6) reflGain *= 1.0 - 0.07 * halfValve_;
         const double boreDc = physix_rt::flushDenormal(bellLp_ - boreDcX_ + boreDcPole_ * boreDcY_);
         boreDcX_ = bellLp_;
         boreDcY_ = boreDc;
@@ -536,7 +832,8 @@ private:
         bellLp_ = physix_rt::flushDenormal(bellLp_ + bellAlpha * (pAtBell - bellLp_));
         const double bellHighPass = pAtBell - bellLp_;
 
-        const double reflGain = noteHeld_ ? 0.935 : 0.84;
+        double reflGain = noteHeld_ ? 0.935 : 0.84;
+        if (halfValve_ > 1.0e-6) reflGain *= 1.0 - 0.07 * halfValve_;
         boreRev_.push(-reflGain * bellLp_);
 
         const double rawRad = 0.72 * bellHighPass + 0.38 * bellLp_;
@@ -581,7 +878,8 @@ private:
         bellLp_ = physix_rt::flushDenormal(bellLp_ + bellAlpha * (pAtFar - bellLp_));
         const double bellHighPass = pAtFar - bellLp_;
 
-        const double farRefl = noteHeld_ ? -0.945 : -0.84;
+        double farRefl = noteHeld_ ? -0.945 : -0.84;
+        if (halfValve_ > 1.0e-6) farRefl *= 1.0 - 0.07 * halfValve_;
         boreRev_.push(farRefl * bellLp_);
 
         // Flute radiates from both embouchure and far end/toneholes
@@ -659,6 +957,45 @@ private:
     double energy_      = 0.0;
     double lastBoreP_   = 0.0;
     double lastLipDisp_ = 0.0;
+
+    // Articulation state (latched per note)
+    ArtVector art_ = kNeutralArt;
+    int64_t noteClock_      = 0;
+    int64_t gateSamples_    = 0;
+    int64_t gestureSamples_ = 0;
+    int64_t gestureTotal_   = 0;
+    double  gestureBend_    = 0.0;
+    double  gestureULast_   = 0.0;
+    int     gapSamples_     = 0;
+    double  gapFloor_       = 1.0;
+    double  pendingBurst_   = 1.0;
+    double  accentState_    = 0.0;
+    double  accentPole_     = 0.999;
+    double  susLevel_       = 1.0;
+    double  swellState_     = 0.0;
+    double  swellPole_      = 0.9999;
+    double  attMul_         = 1.0;
+    double  burstLevel_     = 1.0;
+    double  tongueExcess_   = 0.0;
+    bool    shapedEnv_      = false;
+    double  relShorten_     = 0.0;
+    double  scoopSemi_      = 0.0;
+    int64_t scoopTotal_     = 1;
+    int64_t scoopHold_      = 0;
+    double  kickCents_      = 0.0;
+    double  settleCents_    = 0.0;
+    double  kickPole_       = 0.99;
+    double  settlePole_     = 0.999;
+    bool    slurGlideActive_ = false;
+    double  slurGlideAlpha_  = 0.01;
+    double  cachedSlurGlideSec_ = -1.0;
+    double  shakePhase_     = 0.0;
+    double  flutterPhase_   = 0.0;
+    double  growlPhase_     = 0.0;
+    double  halfValve_      = 0.0;
+    int     learnFreeze_    = 0;
+    double  gapAlpha_       = 0.1;
+    double  followAlpha_    = 0.001;
 };
 
 } // namespace physix_brass

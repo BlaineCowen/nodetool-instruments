@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../src/dsp/DspSafety.h"
+#include "Articulation.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -38,6 +39,29 @@ struct BrassParams
     double         cuivreDrive    = 0.50;  // Fortissimo wave steepening / cuivré [0.0 .. 1.0]
     double         roomMix        = 0.48;  // Concert hall FDN mix [0.0 .. 1.0]
     double         masterGain     = 0.80;  // Master output level [0.0 .. 1.5]
+
+    // --- Articulation continuum (appended; the defaults reproduce the original engine) ---
+    int            artA           = kArtCustom; // articulation A (index into kNamedArts)
+    int            artB           = kArtCustom; // articulation B
+    double         artBlend       = 0.0;        // A -> B blend [0 .. 1]
+    double         velToBlend     = 0.0;        // 0: blend knob only .. 1: velocity sets the blend
+    ArtVector      customArt      = kNeutralArt; // coordinates of the "Custom" articulation
+    double         muteMorph      = 0.0;        // 0 open .. 1/3 straight .. 2/3 cup .. 1 harmon
+    double         wah            = 1.0;        // plunger / stem hand: 0 closed .. 1 open
+    double         bendRangeSemis = 2.0;        // pitch-wheel range
+    bool           keyswitches    = true;       // notes keyswitchBase.. select articulation A
+    int            keyswitchBase  = 12;         // C0
+};
+
+// Real-time MIDI controls the synth hands to every player each sample.
+struct LiveControls
+{
+    double dynamics  = 1.0; // breath-pressure scale (CC1 / CC2)
+    double bendSemis = 0.0; // pitch wheel
+    double shake     = 0.0; // CC offsets added to the latched articulation axes
+    double flutter   = 0.0;
+    double growl     = 0.0;
+    double halfValve = 0.0;
 };
 
 // Lightweight 4th-order Lagrange fractional delay line used by the Air-Jet exciter & horn bore.
