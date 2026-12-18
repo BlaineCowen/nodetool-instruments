@@ -33,6 +33,9 @@ of the upstream physical model. See `plugins/physix/brass/ARTICULATIONS.md`.
   soundfile, librosa, dawdreamer) come from `~/Projects/modelled-instruments/.venv`.
 
 ## Watch for
+- If the diff branches on a float parameter being exactly at its default (`!= 0.0`), snap it within half
+  a step first: a host hands a default back as about -2e-8. The tongue control once sent default notes
+  down the "d" path in the plugin only; `render_brass` sets exact values and never showed it.
 - If the diff touches the tongue (`TongueValve`, `tongueTo`, `articulationFor`, the noteOn line logic),
   run `tongue_d_check.py` (verify skill 4c) and listen to a soft scale: the "d" once clicked from
   jet noise through the half-closed tongue, which no other check measured.

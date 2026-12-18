@@ -168,14 +168,16 @@ In the editor the three sit in the articulation strip under VELOCITY & TONGUE ("
 
 Softer is a lighter tongue (every instrument), a "d", never a breath attack with no tongue: a tongued articulation (tongue above 0.56) moves toward 0.56, by softness s = (tongue as played - tongue asked) / 0.5. Articulations at 0.56 or below are not softened further.
 
-"t" and "d" differ in more than the release. The "t" seals, pressure builds behind the tongue and the lips stop, so a new note starts from stopped air. A "d" only brushes the air stream: the closure is incomplete, there is no dwell and the lips keep buzzing. On the trumpet, trombone and horn (not the ensemble, the clarinet or the flute), a softened note that comes within 80 ms of the previous note's release (no other key held, not a chord) therefore carries on on the SAME bore (`WebsterHornBore::tongueTo`), with:
+"t" and "d" differ in more than the release. The "t" seals, pressure builds behind the tongue and the lips stop, so a new note starts from stopped air. A "d" only brushes the air stream: the closure is incomplete, there is no dwell and the lips keep buzzing. On the trumpet, trombone and horn (not the ensemble, the clarinet or the flute), a softened note therefore carries on on the SAME bore (`WebsterHornBore::tongueTo`) when it comes within 80 ms of the previous note's release (no key held), or while the previous note's key is still the only one held (keys overlap when playing connected on a keyboard). Not for a chord (notes within 40 ms). With:
 
 - closure 1 - 0.45 sqrt(s), which leaves a leak through the tongue (`TongueValve::touch`, which also opens back up a tongue that was stopping the old note);
 - dwell 12 ms x x0 (1 - s) x k, release 4 ms x 0.1^(x0 (1 - s)), close 4 ms x (1 + s) x k, where x0 = 2 (tongue as played - 0.5) and k scales by tube length against the trumpet's (trumpet 1, trombone 1.9, horn 2.6): a longer tube answers a touch more slowly, and at k = 1 the trombone's and horn's -0.5 dipped no deeper than their -1;
 - the slur's pitch kick and settle scaled by 1 - closure^2, and the valve transit;
 - jet noise through the gap scaled by (1 - s)^2: a "d" touches with a broader part of the tongue, so the air through the leak is slower and hardly hisses. At full noise the leak hissed for the whole touch, 4-14 dB above the steady tone over 3 kHz and louder than a "t"; this was the click heard on the softest attack. Now the burst on a "d" note change is at or under the steady tone (repeated G4: +3 dB, which is the 1 ms window's own ripple, against +6.5 dB for a "t");
 - a repeated note keeps its pitch: no kick, no settle, no valve transit;
-- the new note's human variation drawn afresh, as on any note (its vibrato waits again).
+- the new note's human variation drawn afresh, as on any note (its vibrato waits again); on the trombone and horn the vibrato restarts from none, as their noteOn does (carried through, a trombone "d" scale read 11-22 cents either way).
+
+With overlapping keys (each released 60 ms after the next is pressed), the scale dips: trumpet -6..-15 dB at -0.5 and -4..-8 dB at -1, trombone -5..-12 and -2..-8 dB. Before, each key was its own voice in every mode, so the old note sounded on under the new one (-1..-3 dB, no articulation). At Tongue 0 and above that is still so (polyphonic, as upstream): play connected "t" notes detached, or use Legato.
 
 Measured with `render_brass` (Sustain, Velocity -> Dynamics 0, hall 0.3, CC1 rising 40 to 127, eighths at 100 bpm), dip under the neighbouring notes' level in a 5 ms RMS window, per note:
 
@@ -190,7 +192,7 @@ Real players: tongued repeats -17 to -20 dB, slurs -3 dB (FINDINGS.md). Through 
 
 The intonation loop now also resumes on a slur once less than 2 cents of the measured kick and settle is left (`kSlurAdaptCents`). Before, it waited until the settle had decayed completely, about 330 ms, so quick slurred notes kept the bore's untuned estimate and sat 10-18 cents flat above G5. Trumpet, trombone and horn. A Legato two-octave scale (no vibrato, one player), worst note 150-260 ms after the change: trombone Bb2-Bb4 44 -> 9 cents, horn F3-F5 21 -> 1 cent. Clarinet, flute and ensemble slurs are unchanged.
 
-Trombone and horn, `tongue_d_check.py` (preset settings, 30 ms gaps), median dip at Tongue +1 / 0 / -0.5 / -1: trombone -19.8 / -18.1 / -9.1 / -6.5 dB, horn (the preset's 3-player section) -17.5 / -16.6 / -10.0 / -5.6 dB. Burst over 3 kHz on the lightest "d": trombone repeats +2.3 dB, horn 0 dB (before they took the same-bore path: +16 and +10 dB). Same-bore notes in tune within 9 / 5 cents. Vibrato carries on through the connected notes, as a player's does.
+Trombone and horn, `tongue_d_check.py` (preset settings, 30 ms gaps), median dip at Tongue +1 / 0 / -0.5 / -1: trombone -19.8 / -18.1 / -9.1 / -6.5 dB, horn (the preset's 3-player section) -17.5 / -16.6 / -10.0 / -5.6 dB. Burst over 3 kHz on the lightest "d": trombone repeats +2.3 dB, horn 0 dB (before they took the same-bore path: +16 and +10 dB). Same-bore notes in tune within 6 / 4 cents, vibrato included (the horn measured as one player).
 
 With all three at their defaults the output is bit-identical to the build before they existed.
 
