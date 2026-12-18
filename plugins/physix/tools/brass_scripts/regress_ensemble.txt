@@ -1,0 +1,31 @@
+# Default ensemble with hall, low chord + melody, plus a timed instrument switch
+len 8
+on 0.05 46 0.72
+on 0.05 53 0.72
+on 0.08 58 0.78
+off 0.50 58
+on 0.54 65 0.84
+off 0.96 65
+on 1.00 70 0.90
+off 1.62 70
+off 1.60 46
+off 1.60 53
+on 1.75 43 0.74
+on 1.75 50 0.74
+on 1.75 58 0.74
+on 1.75 67 0.74
+off 3.70 43
+off 3.70 50
+off 3.70 58
+off 3.70 67
+set 3.90 instrument 3
+on 4.00 48 0.8
+on 4.60 53 0.8
+off 4.62 48
+off 5.40 53
+set 5.50 instrument 4
+on 5.60 67 0.7
+off 6.30 67
+set 6.40 instrument 5
+on 6.50 72 0.7
+off 7.30 72

@@ -18,6 +18,20 @@ PhysixBrassAudioProcessor::PhysixBrassAudioProcessor()
     pSlideGlideSec_  = apvts_.getRawParameterValue("slideGlideSec");
     pRoomMix_        = apvts_.getRawParameterValue("roomMix");
     pMasterGain_     = apvts_.getRawParameterValue("masterGain");
+    pArtA_           = apvts_.getRawParameterValue("artA");
+    pArtB_           = apvts_.getRawParameterValue("artB");
+    pArtBlend_       = apvts_.getRawParameterValue("artBlend");
+    pVelToBlend_     = apvts_.getRawParameterValue("velToBlend");
+    pVelToDyn_       = apvts_.getRawParameterValue("velToDynamics");
+    pVelToAttack_    = apvts_.getRawParameterValue("velToAttack");
+    pAttackHard_     = apvts_.getRawParameterValue("attackHardness");
+    pMuteMorph_      = apvts_.getRawParameterValue("muteMorph");
+    pWah_            = apvts_.getRawParameterValue("wah");
+    pBendRange_      = apvts_.getRawParameterValue("bendRange");
+    pKeyswitches_    = apvts_.getRawParameterValue("keyswitches");
+    for (size_t i = 0; i < physix_brass::kNumArtDims; ++i)
+        pCustomArt_[i] = apvts_.getRawParameterValue("art_" + juce::String(physix_brass::kArtDims[i].id.data(),
+                                                                            physix_brass::kArtDims[i].id.size()));
 
     setCurrentProgram(0);
 
@@ -108,6 +122,66 @@ juce::AudioProcessorValueTreeState::ParameterLayout PhysixBrassAudioProcessor::c
         juce::ParameterID{ "masterGain", 1 }, "Master Gain",
         juce::NormalisableRange<float>(0.0f, 1.5f, 0.01f), 0.80f));
 
+    // --- Articulation continuum -------------------------------------------------
+    juce::StringArray artNames;
+    for (const auto& a : physix_brass::kNamedArts)
+        artNames.add(juce::String(a.name.data(), a.name.size()));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "artA", 2 }, "Articulation A", artNames, 0));
+    p.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "artB", 2 }, "Articulation B", artNames, 9));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "artBlend", 2 }, "A/B Blend",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "velToBlend", 2 }, "Velocity -> Blend",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    // Velocity split: dynamics from velocity, CC1/CC2 or both; the attack from velocity or a control.
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "velToDynamics", 3 }, "Velocity -> Dynamics",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 1.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "velToAttack", 3 }, "Velocity -> Attack",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "attackHardness", 3 }, "Tongue d <-> t (CC28)",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f,
+        juce::AudioParameterFloatAttributes()
+            // -1 lightest "d" .. 0 as the articulation plays it .. +1 hardest "t"
+            .withStringFromValueFunction([](float v, int) -> juce::String
+            {
+                if (std::abs(v) < 0.005f) return "as played";
+                return (v < 0.0f ? "d " : "t ") + juce::String(std::abs(v), 2);
+            })
+            .withValueFromStringFunction([](const juce::String& text) -> float
+            {
+                const auto t = text.trim().toLowerCase();
+                if (t.startsWith("as")) return 0.0f;
+                const float x = std::abs(t.retainCharacters("0123456789.").getFloatValue());
+                if (t.startsWith("d")) return -x;
+                if (t.startsWith("t")) return x;
+                return t.getFloatValue();
+            })));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "muteMorph", 2 }, "Mute (Open-Straight-Cup-Harmon)",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 0.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "wah", 2 }, "Wah / Plunger Open",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.001f), 1.0f));
+    p.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "bendRange", 2 }, "Pitch Bend Range",
+        juce::NormalisableRange<float>(0.0f, 12.0f, 1.0f), 2.0f));
+    p.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "keyswitches", 2 }, "Keyswitches (C-1..F#0)", true));
+    for (const auto& d : physix_brass::kArtDims)
+    {
+        p.push_back(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID{ "art_" + juce::String(d.id.data(), d.id.size()), 2 },
+            "Custom " + juce::String(d.name.data(), d.name.size()),
+            juce::NormalisableRange<float>(static_cast<float>(d.minV), static_cast<float>(d.maxV), 0.001f),
+            static_cast<float>(d.neutral)));
+    }
+
     return { p.begin(), p.end() };
 }
 
@@ -127,6 +201,19 @@ physix_brass::BrassParams PhysixBrassAudioProcessor::readCurrentParams() const
     p.slideGlideSec  = static_cast<double>(pSlideGlideSec_->load(std::memory_order_relaxed));
     p.roomMix        = static_cast<double>(pRoomMix_->load(std::memory_order_relaxed));
     p.masterGain     = static_cast<double>(pMasterGain_->load(std::memory_order_relaxed));
+    p.artA           = static_cast<int>(pArtA_->load(std::memory_order_relaxed));
+    p.artB           = static_cast<int>(pArtB_->load(std::memory_order_relaxed));
+    p.artBlend       = static_cast<double>(pArtBlend_->load(std::memory_order_relaxed));
+    p.velToBlend     = static_cast<double>(pVelToBlend_->load(std::memory_order_relaxed));
+    p.velToDynamics  = static_cast<double>(pVelToDyn_->load(std::memory_order_relaxed));
+    p.velToAttack    = static_cast<double>(pVelToAttack_->load(std::memory_order_relaxed));
+    p.attackHardness = static_cast<double>(pAttackHard_->load(std::memory_order_relaxed));
+    p.muteMorph      = static_cast<double>(pMuteMorph_->load(std::memory_order_relaxed));
+    p.wah            = static_cast<double>(pWah_->load(std::memory_order_relaxed));
+    p.bendRangeSemis = static_cast<double>(pBendRange_->load(std::memory_order_relaxed));
+    p.keyswitches    = pKeyswitches_->load(std::memory_order_relaxed) > 0.5f;
+    for (size_t i = 0; i < physix_brass::kNumArtDims; ++i)
+        p.customArt[i] = static_cast<double>(pCustomArt_[i]->load(std::memory_order_relaxed));
     return p;
 }
 
@@ -185,17 +272,7 @@ void PhysixBrassAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
 
         while (midiIt != midiEnd && (*midiIt).samplePosition <= sample)
         {
-            const auto msg = (*midiIt).getMessage();
-            if (msg.isNoteOn())
-                synth_.noteOn(msg.getNoteNumber(), static_cast<double>(msg.getFloatVelocity()));
-            else if (msg.isNoteOff())
-                synth_.noteOff(msg.getNoteNumber());
-            else if (msg.isController() && msg.getControllerNumber() == 64)
-                synth_.setSustainPedal(msg.getControllerValue() >= 64);
-            else if (msg.isAllSoundOff())
-                synth_.reset(); // CC120: silence voices, body and tails immediately.
-            else if (msg.isAllNotesOff())
-                synth_.allNotesOff();
+            handleMidi((*midiIt).getMessage());
             ++midiIt;
         }
 
@@ -213,6 +290,24 @@ void PhysixBrassAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
     }
 
     telemetryBuffer_.publish(synth_.captureTelemetry());
+}
+
+void PhysixBrassAudioProcessor::handleMidi(const juce::MidiMessage& msg) noexcept
+{
+    if (msg.isNoteOn())
+        synth_.noteOn(msg.getNoteNumber(), static_cast<double>(msg.getFloatVelocity()));
+    else if (msg.isNoteOff())
+        synth_.noteOff(msg.getNoteNumber());
+    else if (msg.isAllSoundOff())
+        synth_.reset(); // CC120: silence voices, body and tails immediately.
+    else if (msg.isAllNotesOff())
+        synth_.allNotesOff();
+    else if (msg.isController() && msg.getControllerNumber() == 64)
+        synth_.setSustainPedal(msg.getControllerValue() >= 64);
+    else if (msg.isController())
+        synth_.controller(msg.getControllerNumber(), msg.getControllerValue());   // dynamics, expression, articulation axes
+    else if (msg.isPitchWheel())
+        synth_.pitchBend((static_cast<double>(msg.getPitchWheelValue()) - 8192.0) / 8192.0);
 }
 
 physix_brass::BrassTelemetry PhysixBrassAudioProcessor::getTelemetrySnapshot() const
@@ -269,6 +364,9 @@ void PhysixBrassAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
     if (auto xml = apvts_.copyState().createXml())
     {
         xml->setAttribute("schemaVersion", 1);
+        // The preset menu's selection, so a reopened project shows the preset it was built on
+        // (the parameter values themselves are restored from the state, not from the preset).
+        xml->setAttribute("preset", currentPresetIndex_);
         copyXmlToBinary(*xml, destData);
     }
 }
@@ -279,7 +377,13 @@ void PhysixBrassAudioProcessor::setStateInformation(const void* data, int sizeIn
     {
         const int schemaVersion = xml->getIntAttribute("schemaVersion", 1);
         if (schemaVersion >= 1 && xml->hasTagName(apvts_.state.getType()))
+        {
+            const int preset = xml->getIntAttribute("preset", -1);
+            xml->removeAttribute("preset");
             apvts_.replaceState(juce::ValueTree::fromXml(*xml));
+            if (preset >= 0 && preset < static_cast<int>(physix_brass::kBrassPresets.size()))
+                currentPresetIndex_ = preset;
+        }
     }
 }
 

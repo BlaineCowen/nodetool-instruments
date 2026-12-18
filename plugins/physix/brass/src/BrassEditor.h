@@ -114,6 +114,51 @@ private:
     physix_brass::BrassTelemetry telemetry_{};
 };
 
+// Keyboard that tints the keyswitch range (one key per named articulation)
+// and marks the articulation currently selected.
+class KeyswitchKeyboard final : public juce::MidiKeyboardComponent
+{
+public:
+    using juce::MidiKeyboardComponent::MidiKeyboardComponent;
+
+    void setKeyswitches(bool enabled, int base, int active)
+    {
+        if (enabled != enabled_ || base != base_ || active != active_)
+        {
+            enabled_ = enabled; base_ = base; active_ = active;
+            repaint();
+        }
+    }
+
+    void drawWhiteNote(int note, juce::Graphics& g, juce::Rectangle<float> area,
+                       bool isDown, bool isOver, juce::Colour line, juce::Colour text) override
+    {
+        juce::MidiKeyboardComponent::drawWhiteNote(note, g, area, isDown, isOver, line, text);
+        tint(note, g, area, 0.55f);
+    }
+
+    void drawBlackNote(int note, juce::Graphics& g, juce::Rectangle<float> area,
+                       bool isDown, bool isOver, juce::Colour fill) override
+    {
+        juce::MidiKeyboardComponent::drawBlackNote(note, g, area, isDown, isOver, fill);
+        tint(note, g, area, 0.75f);
+    }
+
+private:
+    void tint(int note, juce::Graphics& g, juce::Rectangle<float> area, float alpha)
+    {
+        if (!enabled_ || note < base_ || note >= base_ + physix_brass::kNumNamedArts)
+            return;
+        const bool sel = (note - base_) == active_;
+        g.setColour((sel ? juce::Colour(0xffeab308) : juce::Colour(0xff2563eb)).withAlpha(sel ? 0.85f : alpha * 0.5f));
+        g.fillRect(area.reduced(1.0f));
+    }
+
+    bool enabled_ = true;
+    int  base_    = 0;
+    int  active_  = 0;
+};
+
 class PhysixBrassAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                               private juce::Timer
 {
@@ -151,6 +196,21 @@ private:
     KnobControl kAttack_, kRelease_, kVibRate_, kVibDepth_;
     KnobControl kFlare_, kSlide_, kRoomMix_, kMaster_;
 
+    // Articulation continuum strip
+    juce::ComboBox artABox_, artBBox_;
+    juce::Slider   blendSlider_, muteSlider_, wahSlider_, velBlendSlider_, velDynSlider_, velAtkSlider_, atkHardSlider_;
+    juce::Label    artLabel_, muteLabel_, wahLabel_, velBlendLabel_, velDynLabel_, velAtkLabel_, atkHardLabel_, customTitle_;
+    juce::Label    velTongueTitle_;
+    // One click: velocity sets only the attack, CC1/CC2 (a breath controller) the dynamics.
+    juce::TextButton breathBtn_{ "Breath controller" };
+    juce::TooltipWindow tooltipWindow_{ this, 600 };
+    juce::ToggleButton ksToggle_{ "Keyswitches C-1+" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> artAAttach_, artBAttach_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>   blendAttach_, muteAttach_, wahAttach_, velBlendAttach_, velDynAttach_, velAtkAttach_, atkHardAttach_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>   ksAttach_;
+    std::array<KnobControl, physix_brass::kNumArtDims> customKnobs_;
+    juce::Rectangle<int> artStrip_;
+
     // MIDI Transport bar
     juce::TextButton   loadMidiBtn_{ "Load MIDI..." };
     juce::TextButton   playPauseBtn_{ "Play" };
@@ -161,7 +221,7 @@ private:
     std::unique_ptr<juce::FileChooser> fileChooser_;
     bool               isSeeking_ = false;
 
-    juce::MidiKeyboardComponent keyboard_;
+    KeyswitchKeyboard keyboard_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PhysixBrassAudioProcessorEditor)
 };

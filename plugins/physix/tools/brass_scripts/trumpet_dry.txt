@@ -1,0 +1,35 @@
+# Solo trumpet, dry: detached, overlapping, repeated notes and a chord. Not a regression script:
+# the trumpet was retuned to a sampled trumpet (tools/articulation/trumpet_timbre.py).
+len 7
+param instrument 2
+param breathPressure 0.84
+param lipTension 0.58
+param flareBright 0.82
+param ensembleSpread 0.12
+param attackSec 0.042
+param releaseSec 0.16
+param vibratoRate 5.6
+param vibratoDepth 0.18
+param slideGlideSec 0.015
+param cuivreDrive 0.68
+param roomMix 0.0
+on 0.10 67 0.80
+off 0.60 67
+on 0.70 72 0.95
+on 1.30 74 0.70
+off 1.35 72
+off 1.90 74
+on 2.00 69 0.50
+off 2.20 69
+on 2.25 69 0.60
+off 2.45 69
+on 2.50 69 1.00
+off 3.40 69
+on 3.60 60 0.75
+on 3.60 64 0.75
+on 3.60 67 0.75
+off 5.00 60
+off 5.00 64
+off 5.00 67
+on 5.20 79 0.90
+off 6.20 79
