@@ -31,7 +31,7 @@ enum ArtDim : int
     kArtAccent,     // onset pressure overshoot: 0 none .. 1 sforzando
     kArtSustain,    // level the accent decays to: 1 full .. 0.25 fortepiano
     kArtSwell,      // crescendo from soft over ~1 s: 0 none .. 1 full swell
-    kArtLength,     // 0 held as written .. 1 staccatissimo (self-terminating, tongue-stopped)
+    kArtLength,     // 0 held as written .. 1 staccatissimo: shorter, tongue-stopped release; self-terminates above ~0.3
     kArtLegato,     // connection to a held previous note: 0 re-tongued voice .. 1 lip slur on the same bore
     kArtGlide,      // slur pitch path: 0 lip-slur jump (6 ms, overshoot) .. 1 smeared portamento
     kArtScoop,      // onset bend from below: 0 none .. 1 five-semitone scoop
@@ -112,9 +112,9 @@ inline constexpr std::array<NamedArticulation, kNumNamedArts> kNamedArts = {{
     { "Sforzando",     detail::artPoint({ { kArtTongue, 1.0 }, { kArtAccent, 1.0 }, { kArtSustain, 0.55 } }) },
     { "Fortepiano",    detail::artPoint({ { kArtTongue, 0.9 }, { kArtAccent, 0.75 }, { kArtSustain, 0.25 } }) },
     { "Swell",         detail::artPoint({ { kArtTongue, 0.15 }, { kArtSwell, 1.0 } }) },
-    { "Staccato",      detail::artPoint({ { kArtTongue, 0.88 }, { kArtLength, 0.62 }, { kArtVibrato, 0.0 } }) },
-    { "Staccatissimo", detail::artPoint({ { kArtTongue, 1.0 }, { kArtLength, 0.92 }, { kArtAccent, 0.2 }, { kArtVibrato, 0.0 } }) },
-    { "Scoop",         detail::artPoint({ { kArtTongue, 0.5 }, { kArtScoop, 0.7 } }) },
+    { "Staccato",      detail::artPoint({ { kArtTongue, 0.88 }, { kArtLength, 0.75 }, { kArtVibrato, 0.0 } }) },
+    { "Staccatissimo", detail::artPoint({ { kArtTongue, 1.0 }, { kArtLength, 0.95 }, { kArtAccent, 0.2 }, { kArtVibrato, 0.0 } }) },
+    { "Scoop",         detail::artPoint({ { kArtTongue, 0.75 }, { kArtScoop, 0.7 } }) },
     { "Fall",          detail::artPoint({ { kArtTongue, 0.62 }, { kArtBend, -0.8 } }) },
     { "Doit",          detail::artPoint({ { kArtTongue, 0.62 }, { kArtBend, 0.7 } }) },
     { "Shake",         detail::artPoint({ { kArtTongue, 0.62 }, { kArtShake, 0.85 }, { kArtVibrato, 0.0 } }) },

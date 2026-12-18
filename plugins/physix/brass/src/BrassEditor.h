@@ -155,7 +155,7 @@ private:
     }
 
     bool enabled_ = true;
-    int  base_    = 12;
+    int  base_    = 0;
     int  active_  = 0;
 };
 
@@ -198,11 +198,15 @@ private:
 
     // Articulation continuum strip
     juce::ComboBox artABox_, artBBox_;
-    juce::Slider   blendSlider_, muteSlider_, wahSlider_, velBlendSlider_;
-    juce::Label    artLabel_, muteLabel_, wahLabel_, velBlendLabel_, customTitle_;
-    juce::ToggleButton ksToggle_{ "Keyswitches C0+" };
+    juce::Slider   blendSlider_, muteSlider_, wahSlider_, velBlendSlider_, velDynSlider_, velAtkSlider_, atkHardSlider_;
+    juce::Label    artLabel_, muteLabel_, wahLabel_, velBlendLabel_, velDynLabel_, velAtkLabel_, atkHardLabel_, customTitle_;
+    juce::Label    velTongueTitle_;
+    // One click: velocity sets only the attack, CC1/CC2 (a breath controller) the dynamics.
+    juce::TextButton breathBtn_{ "Breath controller" };
+    juce::TooltipWindow tooltipWindow_{ this, 600 };
+    juce::ToggleButton ksToggle_{ "Keyswitches C-1+" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> artAAttach_, artBAttach_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>   blendAttach_, muteAttach_, wahAttach_, velBlendAttach_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>   blendAttach_, muteAttach_, wahAttach_, velBlendAttach_, velDynAttach_, velAtkAttach_, atkHardAttach_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>   ksAttach_;
     std::array<KnobControl, physix_brass::kNumArtDims> customKnobs_;
     juce::Rectangle<int> artStrip_;

@@ -71,6 +71,9 @@ private:
     std::atomic<float>* pArtB_        = nullptr;
     std::atomic<float>* pArtBlend_    = nullptr;
     std::atomic<float>* pVelToBlend_  = nullptr;
+    std::atomic<float>* pVelToDyn_    = nullptr;
+    std::atomic<float>* pVelToAttack_ = nullptr;
+    std::atomic<float>* pAttackHard_  = nullptr;
     std::atomic<float>* pMuteMorph_   = nullptr;
     std::atomic<float>* pWah_         = nullptr;
     std::atomic<float>* pBendRange_   = nullptr;

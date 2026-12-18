@@ -92,10 +92,16 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
     styleBar(muteSlider_, juce::Colour(0xffa78bfa));
     styleBar(wahSlider_, juce::Colour(0xffa78bfa));
     styleBar(velBlendSlider_, juce::Colour(0xff38bdf8));
+    styleBar(velDynSlider_, juce::Colour(0xfff97316));
+    styleBar(velAtkSlider_, juce::Colour(0xfff97316));
+    styleBar(atkHardSlider_, juce::Colour(0xfff97316));
     blendAttach_    = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "artBlend", blendSlider_);
     muteAttach_     = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "muteMorph", muteSlider_);
     wahAttach_      = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "wah", wahSlider_);
     velBlendAttach_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "velToBlend", velBlendSlider_);
+    velDynAttach_   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "velToDynamics", velDynSlider_);
+    velAtkAttach_   = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "velToAttack", velAtkSlider_);
+    atkHardAttach_  = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(apvts, "attackHardness", atkHardSlider_);
 
     auto styleLabel = [this](juce::Label& l, const juce::String& text)
     {
@@ -109,6 +115,34 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
     styleLabel(muteLabel_, "Mute  open / straight / cup / harmon  (CC22)");
     styleLabel(wahLabel_, "Wah  (CC23)");
     styleLabel(velBlendLabel_, "Velocity -> blend");
+    styleLabel(velTongueTitle_, "VELOCITY & TONGUE");
+    velTongueTitle_.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+    velTongueTitle_.setColour(juce::Label::textColourId, juce::Colour(0xfffb923c));
+    styleLabel(velDynLabel_, "Vel -> dynamics");
+    styleLabel(velAtkLabel_, "Vel -> attack");
+    styleLabel(atkHardLabel_, juce::String::fromUTF8("Tongue  d \xe2\x86\x94 t  (CC28)"));
+    velDynSlider_.setTooltip("How much velocity sets the dynamics. At 0 every note blows at mf and CC1/CC2 set the dynamics.");
+    velAtkSlider_.setTooltip("How much velocity sets the tongue: soft keys play a \"d\", hard keys a \"t\".");
+    atkHardSlider_.setTooltip("Lighter (d) or harder (t) tongue on every note. CC28: 0 = lightest d, 64 = as played, 127 = hardest t.");
+    atkHardSlider_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 62, 18);
+
+    breathBtn_.setClickingTogglesState(false);
+    breathBtn_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1e293b));
+    breathBtn_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xffc2410c));
+    breathBtn_.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffcbd5e1));
+    breathBtn_.setColour(juce::TextButton::textColourOnId, juce::Colour(0xfffff7ed));
+    breathBtn_.setTooltip("Breath controller setup: velocity no longer sets the dynamics, so CC2 (breath) or CC1 does. Click again to undo.");
+    breathBtn_.onClick = [this]
+    {
+        if (auto* prm = processor_.getAPVTS().getParameter("velToDynamics"))
+        {
+            const bool on = prm->getValue() < 0.005f;
+            prm->beginChangeGesture();
+            prm->setValueNotifyingHost(on ? 1.0f : 0.0f);
+            prm->endChangeGesture();
+        }
+    };
+    addAndMakeVisible(breathBtn_);
     styleLabel(customTitle_, "CUSTOM ARTICULATION AXES");
     customTitle_.setFont(juce::FontOptions(11.0f, juce::Font::bold));
     customTitle_.setColour(juce::Label::textColourId, juce::Colour(0xff94a3b8));
@@ -190,14 +224,14 @@ PhysixBrassAudioProcessorEditor::PhysixBrassAudioProcessorEditor(PhysixBrassAudi
     timeLabel_.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(timeLabel_);
 
-    keyboard_.setAvailableRange(12, 96);
-    keyboard_.setLowestVisibleKey(12);
+    keyboard_.setAvailableRange(0, 96);
+    keyboard_.setLowestVisibleKey(0);
     keyboard_.setOctaveForMiddleC(4);   // MIDI 12 = C0, matching the keyswitch docs
     addAndMakeVisible(keyboard_);
 
     setResizable(true, true);
     setResizeLimits(980, 860, 1600, 1200);
-    setSize(1100, 900);
+    setSize(1100, 926);
     startTimerHz(30);
 }
 
@@ -254,9 +288,9 @@ void PhysixBrassAudioProcessorEditor::paint(juce::Graphics& g)
     area.removeFromBottom(10);
     area.removeFromTop(150 + 12);
 
-    // Articulation strip card
+    // Articulation strip card (the same rectangle resized() lays the strip out in)
     {
-        auto strip = area.removeFromTop(196);
+        auto strip = artStrip_;
         g.setColour(juce::Colour(0xff121a26));
         g.fillRoundedRectangle(strip.toFloat(), 8.0f);
         g.setColour(juce::Colour(0xff1f3b57));
@@ -265,7 +299,7 @@ void PhysixBrassAudioProcessorEditor::paint(juce::Graphics& g)
         g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
         g.drawText("ARTICULATION CONTINUUM   A  <->  B   (blend: CC21, keyswitches pick A)",
                    strip.reduced(10, 8).removeFromTop(18), juce::Justification::centredLeft);
-        area.removeFromTop(10);
+        area.removeFromTop(artStrip_.getHeight() + 10);
     }
 
     const int gap = 10;
@@ -301,7 +335,7 @@ void PhysixBrassAudioProcessorEditor::resized()
 
     auto body = bounds.reduced(14, 8);
     keyboard_.setBounds(body.removeFromBottom(92));
-    keyboard_.setKeyWidth(static_cast<float>(keyboard_.getWidth()) / 50.0f); // 50 white keys in 12..96
+    keyboard_.setKeyWidth(static_cast<float>(keyboard_.getWidth()) / 57.0f); // 57 white keys in 0..96
     body.removeFromBottom(8);
 
     auto midiBar = body.removeFromBottom(40).reduced(8, 6);
@@ -327,7 +361,7 @@ void PhysixBrassAudioProcessorEditor::resized()
 
     // Articulation strip
     {
-        artStrip_ = body.removeFromTop(196);
+        artStrip_ = body.removeFromTop(222);
         auto s = artStrip_.reduced(10, 8);
         s.removeFromTop(22);
         auto row1 = s.removeFromTop(28);
@@ -342,6 +376,19 @@ void PhysixBrassAudioProcessorEditor::resized()
         ksToggle_.setBounds(row2.removeFromRight(140));
         velBlendSlider_.setBounds(row2.removeFromRight(170));
         velBlendLabel_.setBounds(row2.removeFromRight(110));
+        s.removeFromTop(2);
+        auto rowV = s.removeFromTop(22);
+        velTongueTitle_.setBounds(rowV.removeFromLeft(128));
+        breathBtn_.setBounds(rowV.removeFromRight(132).reduced(0, 1));
+        rowV.removeFromRight(8);
+        // The tongue gets the widest track: it is the one played most.
+        const int vw = rowV.getWidth() * 29 / 100;
+        for (auto [lab, sl, lw] : { std::tuple{ &velDynLabel_, &velDynSlider_, 98 }, std::tuple{ &velAtkLabel_, &velAtkSlider_, 82 }, std::tuple{ &atkHardLabel_, &atkHardSlider_, 124 } })
+        {
+            auto cell = sl == &atkHardSlider_ ? rowV : rowV.removeFromLeft(vw);
+            lab->setBounds(cell.removeFromLeft(lw));
+            sl->setBounds(cell.reduced(4, 2));
+        }
         s.removeFromTop(2);
         auto row3 = s.removeFromTop(22);
         muteLabel_.setBounds(row3.removeFromLeft(255));
@@ -396,8 +443,10 @@ void PhysixBrassAudioProcessorEditor::timerCallback()
                           + juce::String(bn.data(), bn.size()) + "  @ " + juce::String(t.articulationBlend, 2),
                           juce::dontSendNotification);
         auto* ksParam = processor_.getAPVTS().getRawParameterValue("keyswitches");
-        keyboard_.setKeyswitches(ksParam != nullptr && ksParam->load() > 0.5f, 12, t.articulationA);
+        keyboard_.setKeyswitches(ksParam != nullptr && ksParam->load() > 0.5f, 0, t.articulationA);
     }
+    if (auto* vd = processor_.getAPVTS().getRawParameterValue("velToDynamics"))
+        breathBtn_.setToggleState(vd->load() < 0.005f, juce::dontSendNotification);
     telemetryLabel_.setText("Voices: " + juce::String(t.activeVoices)
                             + " | " + noteName
                             + " | p=" + juce::String(t.borePressure, 2)

@@ -49,7 +49,7 @@ inline constexpr std::array<BrassPreset, 6> kBrassPresets = {{
         "Orchestral Solo Trumpet",
         WindInstrument::Trumpet,
         0.84f, 0.58f, 0.82f, 0.12f,
-        0.042f, 0.16f, 5.6f, 0.18f,
+        0.042f, 0.16f, 5.6f, 0.08f,   // vibrato 0.08 st: each note then varies it (WebsterHornBore)
         0.015f, 0.68f, 0.44f, 0.78f
     },
     {
@@ -281,6 +281,10 @@ class BrassSynth
 public:
     static constexpr int kMaxVoices       = 8;
     static constexpr int kPlayersPerVoice = 3;
+    // A softened attack never goes below this tongue: a light "d" that only partly closes.
+    static constexpr double kLightestTongue = 0.56;
+    // A "d" within this time of the previous note's release carries on on the same bore.
+    static constexpr double kDTongueGapSec  = 0.080;
 
     void prepare(double sampleRate)
     {
@@ -365,6 +369,7 @@ public:
         // Last touched wins: moving a parameter takes it back from keyswitch / CC.
         if (p.artA != params_.artA)            ksArt_   = -1;
         if (p.artBlend != params_.artBlend)    blendCC_ = -1.0;
+        if (p.attackHardness != params_.attackHardness) attackCC_ = -1.0;
         if (p.muteMorph != params_.muteMorph)  muteCC_  = -1.0;
         if (p.wah != params_.wah)              wahCC_   = -1.0;
         params_ = p;
@@ -418,7 +423,8 @@ public:
         keyDown_[static_cast<size_t>(midiNote)]  = true;
         keyStamp_[static_cast<size_t>(midiNote)] = ++stampCounter_;
 
-        const ArtVector art = articulationFor(velocity01);
+        double softness = 0.0, lineTongue = 0.0;
+        const ArtVector art = articulationFor(velocity01, &softness, &lineTongue);
         // Notes that start together (a chord) stay polyphonic and never glide or slur.
         const bool isChordNote = (sampleClock_ - lastNoteOnClock_) < static_cast<uint64_t>(0.040 * fs_);
 
@@ -431,7 +437,8 @@ public:
                 const auto& hv = voices_[static_cast<size_t>(i)];
                 if (hv.active && hv.keyHeld) { ++heldCount; heldIdx = i; }
             }
-            if (heldCount == 1 && voices_[static_cast<size_t>(heldIdx)].midiNote != midiNote)
+            if (heldCount == 1 && voices_[static_cast<size_t>(heldIdx)].midiNote != midiNote
+                && sameSection(voices_[static_cast<size_t>(heldIdx)].midiNote, midiNote))
             {
                 lastNoteOnClock_ = sampleClock_;
                 slurVoice(voices_[static_cast<size_t>(heldIdx)], midiNote, velocity01, art);
@@ -440,17 +447,49 @@ public:
             }
         }
 
-        // A hard tongue stops whatever is still ringing from the previous note.
+        // A "d" right after the previous note of the line (trumpet): the tongue only brushes the
+        // air stream and the lips keep buzzing, so the note carries on on the same bore.
+        if (softness > 0.0 && !isChordNote && params_.instrument == WindInstrument::Trumpet)
+        {
+            bool anyHeld = false;
+            for (const auto& hv : voices_)
+                if (hv.active && hv.keyHeld) { anyHeld = true; break; }
+            auto& rv = voices_[static_cast<size_t>(lastVoiceIdx_)];
+            if (!anyHeld && rv.active && !rv.sustained
+                && sampleClock_ - rv.releaseClock <= static_cast<uint64_t>(kDTongueGapSec * fs_)
+                && rv.players[0].getEnergy() >= 1.0e-6 && !rv.players[0].isGesturing())
+            {
+                lastNoteOnClock_ = sampleClock_;
+                rv.midiNote  = midiNote;
+                rv.keyHeld   = true;
+                rv.sustained = false;
+                rv.velocity  = velocity01;
+                rv.art       = art;
+                for (auto& pl : rv.players)
+                    pl.tongueTo(midiNote, pressureVelocity(velocity01), art, softness, lineTongue);
+                lastPlayedF0_ = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
+                return;
+            }
+        }
+
+        // A tongued note stops whatever is still ringing from the previous note.
         const double tongueExcess = std::max(0.0, (art[kArtTongue] - 0.5) * 2.0);
+        // Only the previous note of the line, never unrelated chord tails.
+        bool lineSounding = false;
         if (!isChordNote)
-            for (auto& rv : voices_)
-                if (rv.active && !rv.keyHeld && !rv.sustained)
-                    for (auto& pl : rv.players)
-                    {
-                        pl.cutGesture();   // the next note interrupts a fall / doit
-                        if (tongueExcess > 0.0)
-                            pl.tongueStop(tongueExcess);
-                    }
+        {
+            auto& rv = voices_[static_cast<size_t>(lastVoiceIdx_)];
+            if (rv.active && !rv.keyHeld && !rv.sustained)
+            {
+                lineSounding = tongueExcess > 0.0 && rv.midiNote != midiNote && rv.players[0].getEnergy() >= 1.0e-6;
+                for (auto& pl : rv.players)
+                {
+                    pl.cutGesture();   // the next note interrupts a fall / doit
+                    if (tongueExcess > 0.0)
+                        pl.tongueStop(tongueExcess);
+                }
+            }
+        }
 
         int idx = -1;
         for (int i = 0; i < kMaxVoices; ++i)
@@ -527,7 +566,7 @@ public:
         const double startF0 = (lastPlayedF0_ > 25.0 && !isChordNote) ? lastPlayedF0_ : 0.0;
         v.art = art;
         for (auto& pl : v.players)
-            pl.noteOn(midiNote, velocity01, startF0, params_, art);
+            pl.noteOn(midiNote, pressureVelocity(velocity01), startF0, params_, art, lineSounding);
 
         lastPlayedF0_ = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
         lastVoiceIdx_ = idx;
@@ -547,13 +586,14 @@ public:
                 if (v.keyHeld && v.art[kArtLegato] > 1.0e-6 && !sustainPedal_)
                 {
                     const int back = mostRecentUnvoicedKey();
-                    if (back >= 0)
+                    if (back >= 0 && sameSection(v.midiNote, back))
                     {
                         slurVoice(v, back, v.velocity, v.art);
                         continue;
                     }
                 }
                 v.keyHeld = false;
+                v.releaseClock = sampleClock_;
                 if (sustainPedal_)
                 {
                     v.sustained = true;
@@ -569,7 +609,7 @@ public:
     }
 
     // MIDI CC map: 1/2 dynamics (breath pressure), 11 expression, 21 A->B blend,
-    // 22 mute morph, 23 wah, 24 flutter, 25 shake, 26 growl, 27 half valve.
+    // 22 mute morph, 23 wah, 24 flutter, 25 shake, 26 growl, 27 half valve, 28 attack hardness.
     void controller(int cc, int value) noexcept
     {
         const double v = std::clamp(value, 0, 127) / 127.0;
@@ -590,6 +630,12 @@ public:
             case 25: modTarget_[0] = v; break;
             case 26: modTarget_[2] = v; break;
             case 27: modTarget_[3] = v; break;
+            case 28: attackCC_ = v; break;   // attack hardness: 64 = as played
+            case 121: // Reset All Controllers: back to "untouched" (parameters rule again)
+                dynTarget_ = 1.0; dynGainTarget_ = 1.0; exprTarget_ = 1.0; bendTarget_ = 0.0;
+                modTarget_.fill(0.0);
+                blendCC_ = muteCC_ = wahCC_ = attackCC_ = -1.0;
+                break;
             default: break;
         }
     }
@@ -775,6 +821,7 @@ private:
         int      midiNote         = -1;
         uint64_t age              = 0;
         uint64_t silentSamples    = 0;
+        uint64_t releaseClock     = 0;   // sampleClock_ at the key's release
         double   sectionPanCenter = 0.50;
         double   lastOutL         = 0.0;
         double   lastOutR         = 0.0;
@@ -786,6 +833,14 @@ private:
         std::array<double, kPlayersPerVoice> panR{};
         std::array<WebsterHornBore, kPlayersPerVoice> players;
     };
+
+    // In the auto-split ensemble a slur may not cross into another section's horn.
+    bool sameSection(int a, int b) const noexcept
+    {
+        if (params_.instrument != WindInstrument::BrassEnsemble) return true;
+        auto sec = [](int n) { return n < 50 ? 0 : (n < 64 ? 1 : 2); };
+        return sec(a) == sec(b);
+    }
 
     bool isKeyswitch(int note) const noexcept
     {
@@ -803,7 +858,9 @@ private:
         return i == kArtCustom ? params_.customArt : kNamedArts[static_cast<size_t>(i)].v;
     }
 
-    ArtVector articulationFor(double velocity01) const noexcept
+    // softness (optional out): how far Velocity -> Attack / Attack Hardness moved a tongued
+    // articulation toward a "d" (0: as played .. 1: the lightest tongue). Exactly 0 at defaults.
+    ArtVector articulationFor(double velocity01, double* softness = nullptr, double* lineTongue = nullptr) const noexcept
     {
         const int a = effectiveA();
         const int b = std::clamp(params_.artB, 0, kNumNamedArts - 1);
@@ -811,7 +868,45 @@ private:
         const double vt = std::clamp(params_.velToBlend, 0.0, 1.0);
         if (vt > 0.0)
             blend += (std::clamp(velocity01, 0.0, 1.0) - blend) * vt;
-        return lerpArt(namedVector(a), namedVector(b), std::clamp(blend, 0.0, 1.0));
+        ArtVector art = lerpArt(namedVector(a), namedVector(b), std::clamp(blend, 0.0, 1.0));
+        if (softness != nullptr)
+            *softness = 0.0;
+        if (lineTongue != nullptr)
+            *lineTongue = art[kArtTongue];
+        // Attack, apart from dynamics: velocity and/or the Attack Hardness control set how hard the
+        // tongue lets go, whatever the blowing pressure. Harder moves toward "ta" (up to 1.0).
+        // Softer keeps a tongued articulation tongued: it becomes a lighter "d" (down to
+        // kLightestTongue, a tongue that only partly closes), never a breath attack with no tongue.
+        const double va   = std::clamp(params_.velToAttack, 0.0, 1.0);
+        const double hard = std::clamp(attackCC_ >= 0.0 ? 2.0 * attackCC_ - 1.0 : params_.attackHardness, -1.0, 1.0);
+        if (va > 0.0 || hard != 0.0)
+        {
+            const double tLine = art[kArtTongue];
+            double t = tLine;
+            if (va > 0.0)
+                t += va * ((0.3 + 0.7 * std::clamp(velocity01, 0.0, 1.0)) - t);
+            t += 0.5 * hard;
+            if (t >= tLine || tLine <= kLightestTongue)
+            {
+                art[kArtTongue] = std::clamp(t, 0.0, 1.0);
+            }
+            else
+            {
+                const double soft = std::clamp((tLine - t) / 0.5, 0.0, 1.0);
+                art[kArtTongue] = tLine - (tLine - kLightestTongue) * soft;
+                if (softness != nullptr)
+                    *softness = soft;
+            }
+        }
+        return art;
+    }
+
+    // The velocity that sets the blowing pressure. With Velocity -> Dynamics below 1 it moves
+    // toward a fixed mf (0.75), leaving the dynamics to CC1/CC2 and the velocity to the attack.
+    double pressureVelocity(double velocity01) const noexcept
+    {
+        const double k = std::clamp(params_.velToDynamics, 0.0, 1.0);
+        return k >= 1.0 ? velocity01 : 0.75 + k * (velocity01 - 0.75);
     }
 
     double muteTarget() const noexcept { return std::clamp(muteCC_ >= 0.0 ? muteCC_ : params_.muteMorph, 0.0, 1.0); }
@@ -846,7 +941,7 @@ private:
         v.velocity  = velocity01;
         v.art       = art;
         for (auto& pl : v.players)
-            pl.slurTo(midiNote, velocity01, art);
+            pl.slurTo(midiNote, pressureVelocity(velocity01), art);
         lastPlayedF0_ = 440.0 * std::pow(2.0, (static_cast<double>(midiNote) - 69.0) / 12.0);
     }
 
@@ -880,6 +975,7 @@ private:
     // MIDI articulation / performance state (not cleared by reset(): it is controller state)
     int    ksArt_      = -1;    // articulation chosen by keyswitch (-1: use parameter)
     double blendCC_    = -1.0;  // CC overrides (-1: use parameter)
+    double attackCC_   = -1.0;  // CC28 attack hardness as 0..1 (-1: use parameter)
     double muteCC_     = -1.0;
     double wahCC_      = -1.0;
     double dynTarget_  = 1.0;

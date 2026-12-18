@@ -45,12 +45,17 @@ struct BrassParams
     int            artB           = kArtCustom; // articulation B
     double         artBlend       = 0.0;        // A -> B blend [0 .. 1]
     double         velToBlend     = 0.0;        // 0: blend knob only .. 1: velocity sets the blend
+    // Velocity split (as SWAM "Classic", Sample Modeling and VSL VelXF do): velocity can set the
+    // dynamics, the attack, or both. The defaults are upstream's: velocity = dynamics only.
+    double         velToDynamics  = 1.0;        // 1: velocity sets the blowing pressure .. 0: CC1/CC2 alone (mf)
+    double         velToAttack    = 0.0;        // 0: the articulation's tongue .. 1: velocity sets it (soft "da" .. hard "ta")
+    double         attackHardness = 0.0;        // -1 softer .. +1 harder: shifts the tongue axis (also CC28)
     ArtVector      customArt      = kNeutralArt; // coordinates of the "Custom" articulation
     double         muteMorph      = 0.0;        // 0 open .. 1/3 straight .. 2/3 cup .. 1 harmon
     double         wah            = 1.0;        // plunger / stem hand: 0 closed .. 1 open
     double         bendRangeSemis = 2.0;        // pitch-wheel range
     bool           keyswitches    = true;       // notes keyswitchBase.. select articulation A
-    int            keyswitchBase  = 12;         // C0
+    int            keyswitchBase  = 0;          // C-1 .. F#0: below every playable note
 };
 
 // Real-time MIDI controls the synth hands to every player each sample.
@@ -128,6 +133,188 @@ private:
 };
 
 // ============================================================================
+// 0. Tongue valve and mouth cavity (upstream of every exciter)
+//
+//    lungs (supply pressure pS) -> tongue constriction -> mouth cavity (pM) -> lips / reed / jet
+//
+//    Flow through the tongue aperture is Bernoulli flow, written in the same normalised units
+//    as the lip flow (LipReedExciter::getLastFlow):
+//        uT = aT * sgn(pS - pM) * sqrt(|pS - pM|)
+//    The cavity is a small compliance filled by the tongue flow and drained by the exciter:
+//        C * dpM/dt = uT - uOut
+//    solved implicitly in pM each sample (closed-form quadratic, like the lip flow), so a wide
+//    aperture is stable at any sample rate. The aperture follows the tongue position:
+//        aT = kHalfArea * ((1 - c) / c)^2,   c = closure in [0, 1]
+//    so c = 0 is an infinitely wide passage (pM == pS exactly: the valve is bypassed and the
+//    engine is the upstream engine), c = 0.5 passes about as much as the lips, c = 1 is sealed.
+//
+//    Nothing is scheduled on the pressure: a tongued attack is the breath already on behind a
+//    sealed tongue which then opens; a tongue stop is the tongue closing while the cavity
+//    drains through the lips. The consonant noise is turbulence of the jet through the narrow
+//    aperture, proportional to flow * jet velocity, so it exists only while the tongue is
+//    part open with pressure across it.
+//
+//    Pressures are normalised (not SI). The cavity size and tongue speeds are fitted to
+//    recordings (ARTICULATIONS.md), not taken from anatomy.
+// ============================================================================
+class TongueValve
+{
+public:
+    void prepare(double sampleRate)
+    {
+        fs_       = std::max(8000.0, sampleRate);
+        dtOverC_  = 1.0 / (kCavitySec * fs_);
+        retractRate_ = kBreakClosure / (kRetractSec * fs_);
+        turbAlpha_ = 1.0 - std::exp(-kTwoPi * std::min(kTurbLpHz, 0.42 * fs_) / fs_);
+        // White noise has a fixed variance per sample, so its density in the audio band falls
+        // with the sample rate: scale to keep the consonant level the same at 44.1 and 96 kHz.
+        turbGain_ = kTurbGain * std::sqrt(fs_ / 48000.0);
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        closure_ = 0.0; target_ = 0.0; rate_ = 0.0; openRate_ = 0.0;
+        dwell_ = 0; reopen_ = false;
+        pM_ = 0.0; turbLp_ = 0.0; noiseMul_ = 1.0;
+    }
+
+    // Start a note from stopped air: the tongue is already on the teeth and the cavity is
+    // empty. It releases after dwellSamples over openSec.
+    void seal(double depth, double openSec, int dwellSamples) noexcept
+    {
+        closure_ = target_ = std::clamp(depth, 0.0, 1.0);
+        pM_      = 0.0;
+        noiseMul_ = 1.0;
+        armRelease(openSec, dwellSamples);
+    }
+
+    // Re-articulate a note that is sounding: close over closeSec, stay closed for
+    // dwellSamples, then release over openSec. A tongue already at least that far closed
+    // (it stopped the previous note) does not wait again.
+    void strike(double depth, double closeSec, double openSec, int dwellSamples) noexcept
+    {
+        const double d = std::clamp(depth, 0.0, 1.0);
+        noiseMul_ = 1.0;
+        if (closure_ >= d)
+            dwellSamples = 0;
+        target_ = std::max(closure_, d);
+        rate_   = 1.0 / std::max(1.0, closeSec * fs_);
+        armRelease(openSec, dwellSamples);
+    }
+
+    // A light tongue ("d") on a sounding note: move to the given closure over closeSec, from
+    // either side (a stop already under way is opened back up to it), stay for dwellSamples,
+    // then release over openSec. noiseScale: the jet noise through the gap, relative to a "t".
+    // A "d" touches with a broader part of the tongue, so the air through the leak is slower
+    // and hardly hisses; at full noise the leak hissed for the whole touch, louder than a "t".
+    void touch(double depth, double closeSec, double openSec, int dwellSamples, double noiseScale) noexcept
+    {
+        noiseMul_ = std::clamp(noiseScale, 0.0, 1.0);
+        target_ = std::clamp(depth, 0.0, 1.0);
+        rate_   = 1.0 / std::max(1.0, closeSec * fs_);
+        openRate_ = 1.0 / std::max(1.0, openSec * fs_);
+        dwell_    = std::max(0, dwellSamples);
+        reopen_   = true;
+    }
+
+    // Stop the note with the tongue: seal over closeSec and stay there. A stop already under
+    // way is never slowed down.
+    void stop(double closeSec) noexcept
+    {
+        const double rate = 1.0 / std::max(1.0, closeSec * fs_);
+        rate_   = (target_ >= 1.0 && !reopen_) ? std::max(rate_, rate) : rate;
+        target_ = 1.0;
+        reopen_ = false;
+        dwell_  = 0;
+    }
+
+    // Take the tongue away (a slur, or a note that carries on).
+    void open(double openSec) noexcept
+    {
+        target_ = 0.0;
+        rate_   = 1.0 / std::max(1.0, openSec * fs_);
+        reopen_ = false;
+        dwell_  = 0;
+    }
+
+    bool   isEngaged() const noexcept  { return closure_ > 0.0 || target_ > 0.0; }
+    double getClosure() const noexcept { return closure_; }
+    double getCavityPressure() const noexcept { return pM_; }
+
+    // One sample. pSupply: pressure behind the tongue; flowOut: what the exciter drew from
+    // the cavity on the previous sample; white: this sample's white noise in [-1, 1];
+    // hold: keep the tongue where it is (a player who has not started yet).
+    // Returns the mouth pressure that drives the exciter.
+    double process(double pSupply, double flowOut, double white, bool hold) noexcept
+    {
+        if (!isEngaged())
+        {
+            pM_ = pSupply;   // follow the supply, so closing later starts from the right pressure
+            return pSupply;
+        }
+
+        // Tongue position: constant-speed travel toward the target.
+        if (!hold)
+        {
+            // Opening: the seal breaks at the commanded speed; once the passage is about as wide
+            // as the lips' the tongue only drifts clear of the air stream (kRetractSec).
+            if (closure_ < target_)      closure_ = std::min(target_, closure_ + rate_);
+            else if (closure_ > target_) closure_ = std::max(target_, closure_ - (closure_ > kBreakClosure ? rate_ : std::min(rate_, retractRate_)));
+            else if (reopen_)
+            {
+                if (dwell_ > 0) --dwell_;
+                else { target_ = 0.0; rate_ = openRate_; reopen_ = false; }
+            }
+        }
+        if (closure_ <= 0.0)
+        {
+            pM_ = pSupply;
+            return pSupply;
+        }
+
+        // Implicit cavity update. With d = pS - pM(new):
+        //   d + K * sgn(d) * sqrt|d| = d0,   K = aT * dt/C,   d0 = pS - pM(old) + (dt/C) * uOut
+        const double open = (1.0 - closure_) / closure_;
+        const double aT   = kHalfArea * open * open;
+        const double K    = aT * dtOverC_;
+        const double d0   = pSupply - pM_ + dtOverC_ * flowOut;
+        const double absD0 = std::abs(d0);
+        const double root = 2.0 * absD0 / (K + std::sqrt(K * K + 4.0 * absD0) + 1.0e-30);   // sqrt|d|
+        const double d    = (d0 >= 0.0 ? 1.0 : -1.0) * root * root;
+        pM_ = std::clamp(pSupply - d, -1.0, 4.0);
+
+        // Turbulence of the jet through the aperture: flow * jet velocity = aT * |d|.
+        const double jet = std::min(aT * root * root, 1.0);
+        turbLp_ = physix_rt::flushDenormal(turbLp_ + turbAlpha_ * (white - turbLp_));
+        return pM_ + turbGain_ * noiseMul_ * jet * turbLp_;
+    }
+
+private:
+    void armRelease(double openSec, int dwellSamples) noexcept
+    {
+        openRate_ = 1.0 / std::max(1.0, openSec * fs_);
+        dwell_    = std::max(0, dwellSamples);
+        reopen_   = true;
+        if (closure_ >= target_)
+            rate_ = openRate_;
+    }
+
+    static constexpr double kCavitySec = 0.0003;  // cavity compliance (fitted: rise of a tongued onset)
+    static constexpr double kHalfArea  = 0.20;    // aperture at closure 0.5, about the lip aperture
+    static constexpr double kBreakClosure = 0.35; // where the seal has broken and the tongue slows
+    static constexpr double kRetractSec = 0.020;  // drifting clear of the air stream (fitted: onset noise)
+    static constexpr double kTurbLpHz  = 1500.0;  // jet noise band limit (fitted: onset energy above 5 kHz)
+    static constexpr double kTurbGain  = 3.0;     // jet noise level (fitted: inharmonic part of real onsets; still 4 dB under)
+
+    double fs_ = 48000.0, dtOverC_ = 0.02, retractRate_ = 0.001, turbAlpha_ = 0.5, turbGain_ = 1.0;
+    double closure_ = 0.0, target_ = 0.0, rate_ = 0.0, openRate_ = 0.0;
+    int    dwell_ = 0;
+    bool   reopen_ = false;
+    double pM_ = 0.0, turbLp_ = 0.0, noiseMul_ = 1.0;   // noiseMul_: 1 except during a "d" (touch)
+};
+
+// ============================================================================
 // 1. Physical Brass Lip-Reed Oscillator (Outward-Striking Mass-Spring-Damper +
 //    Exact Closed-Form Quasi-Stationary Bernoulli Flow + Cuivré Steepening)
 // ============================================================================
@@ -183,12 +370,17 @@ public:
                    double lipQ,
                    double zBore,
                    double lipWidth,
-                   double breathNoise) noexcept
+                   double breathNoise,
+                   double lipBend = 1.0,
+                   double lipGain = 0.72,
+                   bool   squareAperture = false) noexcept
     {
         // 1. Tune outward-striking lip natural frequency slightly below f0 so
         //    Re(H_{y/p_b}(j*w0)) > 0, giving robust self-sustained energy transfer.
+        //    lipBend detunes the lips alone against the bore (scoops, falls, doits): the
+        //    player slackens or tightens the embouchure while the tube stays where it is.
         const double tensionRatio = 0.82 + 0.12 * std::clamp(lipTension, 0.0, 1.0);
-        const double fLip = std::clamp(f0 * tensionRatio, 20.0, 0.36 * fs_);
+        const double fLip = std::clamp(f0 * tensionRatio * lipBend, 20.0, 0.36 * fs_);
 
         // 2. Unconditionally stable TPT 2-pole mass-spring-damper lip ODE (cached when fLip & lipQ steady):
         //    y'' + (wL/Q)*y' + wL^2*(y - y0) = wL^2 * gamma * (pMouth - pBore)
@@ -206,7 +398,7 @@ public:
         // Resting lip aperture shrinks slightly as player tightens embouchure
         const double y0 = 0.24 - 0.06 * std::clamp(lipTension, 0.0, 1.0);
         const double dpPrev = std::clamp(pMouth - lastPb_, -3.0, 3.0);
-        const double drive  = y0 + 0.72 * dpPrev;
+        const double drive  = y0 + lipGain * dpPrev;
 
         // TPT state-variable update (v2 = lowpass displacement y, v1 = scaled velocity)
         const double v3 = drive - s2_;
@@ -227,7 +419,10 @@ public:
         //    => dp + K * sgn(dp) * sqrt(|dp|) = d0,  where d0 = p_m - 2*p^-.
         //    Exact positive root s = sqrt(|dp|) = (-K + sqrt(K^2 + 4*|d0|)) / 2.
         const double d0 = pMouth - 2.0 * pMinus;
-        const double kCoeff = zBore * lipWidth * yOpen * std::sqrt(2.0 / kRhoAir);
+        // Square-law aperture (trumpet): the opening grows with the lip's swing, so a gentle
+        // swing passes a soft, round flow and a wide one the sharp pulses of a loud note.
+        const double aperture = squareAperture ? yOpen * yOpen : yOpen;
+        const double kCoeff = zBore * lipWidth * aperture * std::sqrt(2.0 / kRhoAir);
         const double absD0  = std::abs(d0);
         const double sRoot  = 0.5 * (-kCoeff + std::sqrt(kCoeff * kCoeff + 4.0 * absD0));
         const double zFlow  = (d0 >= 0.0 ? 1.0 : -1.0) * kCoeff * sRoot;

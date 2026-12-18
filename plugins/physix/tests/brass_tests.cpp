@@ -277,10 +277,10 @@ int main()
     {
         auto p = withArt(0);
         std::vector<double> x;
-        const std::vector<Ev> ks = { { 0.05, 0, 12 + 9, 1.0 }, { 0.06, 1, 12 + 9, 0 }, { 0.10, 0, 69, 0.8 }, { 1.0, 1, 69, 0 } };
+        const std::vector<Ev> ks = { { 0.05, 0, 9, 1.0 }, { 0.06, 1, 9, 0 }, { 0.10, 0, 69, 0.8 }, { 1.0, 1, 69, 0 } };
         renderEvents(p, ks, 1.2, x);
         const double body = rmsDb(x, 0.13, 0.18), late = rmsDb(x, 0.5, 0.9);
-        ok &= check(body - late > 40.0, "keyswitch A0 selects Staccato and makes no sound itself");
+        ok &= check(body - late > 40.0, "keyswitch A-1 selects Staccato and makes no sound itself");
     }
 
     // A -> B blend is continuous: tiny blend steps give tiny output changes.
