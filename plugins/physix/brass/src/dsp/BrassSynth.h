@@ -451,12 +451,17 @@ public:
         // air stream and the lips keep buzzing, so the note carries on on the same bore.
         if (softness > 0.0 && !isChordNote && lightTongueInstrument(params_.instrument))
         {
-            bool anyHeld = false;
-            for (const auto& hv : voices_)
-                if (hv.active && hv.keyHeld) { anyHeld = true; break; }
+            int heldCount = 0, heldIdx = -1;
+            for (int i = 0; i < kMaxVoices; ++i)
+                if (voices_[static_cast<size_t>(i)].active && voices_[static_cast<size_t>(i)].keyHeld) { ++heldCount; heldIdx = i; }
             auto& rv = voices_[static_cast<size_t>(lastVoiceIdx_)];
-            if (!anyHeld && rv.active && !rv.sustained
-                && sampleClock_ - rv.releaseClock <= static_cast<uint64_t>(kDTongueGapSec * fs_)
+            // The previous note was let go just before (detached), or is still held by a key the
+            // player has not lifted yet (keys overlap when playing connected on a keyboard: as
+            // separate voices the old note sounded on under the new one and nothing re-articulated).
+            const bool justReleased = heldCount == 0 && !rv.keyHeld
+                && sampleClock_ - rv.releaseClock <= static_cast<uint64_t>(kDTongueGapSec * fs_);
+            const bool overlapped = heldCount == 1 && heldIdx == lastVoiceIdx_ && rv.keyHeld && rv.midiNote != midiNote;
+            if ((justReleased || overlapped) && rv.active && !rv.sustained
                 && rv.players[0].getEnergy() >= 1.0e-6 && !rv.players[0].isGesturing())
             {
                 lastNoteOnClock_ = sampleClock_;
@@ -884,8 +889,12 @@ private:
         // tongue lets go, whatever the blowing pressure. Harder moves toward "ta" (up to 1.0).
         // Softer keeps a tongued articulation tongued: it becomes a lighter "d" (down to
         // kLightestTongue, a tongue that only partly closes), never a breath attack with no tongue.
-        const double va   = std::clamp(params_.velToAttack, 0.0, 1.0);
-        const double hard = std::clamp(attackCC_ >= 0.0 ? 2.0 * attackCC_ - 1.0 : params_.attackHardness, -1.0, 1.0);
+        // Within half a step (0.01) of zero is zero: a host's float parameter at its default reads
+        // about -2e-8, not 0, and any softness at all sends a note down the same-bore "d" path.
+        // CC28 at 64 (as played) reads 0.008, also zero here.
+        auto snap = [](double x) { return std::abs(x) < 0.01 ? 0.0 : x; };
+        const double va   = snap(std::clamp(params_.velToAttack, 0.0, 1.0));
+        const double hard = snap(std::clamp(attackCC_ >= 0.0 ? 2.0 * attackCC_ - 1.0 : params_.attackHardness, -1.0, 1.0));
         if (va > 0.0 || hard != 0.0)
         {
             const double tLine = art[kArtTongue];

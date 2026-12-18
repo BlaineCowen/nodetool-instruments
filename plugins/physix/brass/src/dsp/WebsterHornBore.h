@@ -151,7 +151,7 @@ public:
         rng_         = profile_.rngSeed | 1u;
         seedHumanise();
         humPitch_.fill(0.0); humAir_.fill(0.0); humLip_.fill(0.0);
-        humanised_ = false; humVibDepth_ = 1.0; humVibRate_ = 1.0; humVibWait_ = 0; humNoteCents_ = 0.0; humNoteCentsCur_ = 0.0; humFade_ = 1.0; humNoteAir_ = 0.0; humNoteAirCur_ = 0.0;
+        humanised_ = false; tongueTimeScale_ = 1.0; humVibDepth_ = 1.0; humVibRate_ = 1.0; humVibWait_ = 0; humNoteCents_ = 0.0; humNoteCentsCur_ = 0.0; humFade_ = 1.0; humNoteAir_ = 0.0; humNoteAirCur_ = 0.0;
         resetArticulationState();
         art_ = kNeutralArt;
     }
@@ -340,6 +340,13 @@ public:
             humVibWait_   = static_cast<int>((0.2 + 0.3 * humUniform()) * fs_);
             humNoteCents_ = 1.5 * (2.0 * humUniform() - 1.0);
             humNoteAir_   = 0.02 * (2.0 * humUniform() - 1.0);
+        }
+        else
+        {
+            // As noteOn does for these instruments: the new note's vibrato starts again from none
+            // (carried through, it read 11-22 cents either way on a trombone "d" scale).
+            vibEnv_   = 0.0;
+            vibPhase_ = profile_.vibStartPhase;   // at no depth, so no step
         }
         noteHeld_       = true;
         noteClock_      = 0;

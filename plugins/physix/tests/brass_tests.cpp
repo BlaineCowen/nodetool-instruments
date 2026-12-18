@@ -264,6 +264,27 @@ int main()
                     "slur dip (" + std::to_string(dl) + " dB) shallow, tongued gap (" + std::to_string(dt) + " dB) deep");
     }
 
+    // A tongue control at its default must be exactly "as played", also when the host hands it
+    // back as about -2e-8 (a float parameter at its default) or CC28 sits at 64: any softness
+    // at all once sent default notes down the same-bore "d" path.
+    {
+        // detached (30 ms gaps) and overlapping (keys held 40 ms into the next note)
+        const std::vector<Ev> line = { { 0.10, 0, 67, 0.8 }, { 0.37, 1, 67, 0 }, { 0.40, 0, 69, 0.8 }, { 0.74, 0, 71, 0.8 },
+                                       { 0.78, 1, 69, 0 }, { 1.04, 0, 72, 0.8 }, { 1.08, 1, 71, 0 }, { 1.5, 1, 72, 0 } };
+        auto p = withArt(0);
+        std::vector<double> ref, host, cc64;
+        p.attackHardness = 0.0;                renderEvents(p, line, 1.8, ref);
+        p.attackHardness = -2.235174179077148e-8; renderEvents(p, line, 1.8, host);
+        p.attackHardness = 0.0;
+        std::vector<Ev> withCc = line;
+        withCc.insert(withCc.begin(), { 0.01, 2, 28, 64 });
+        renderEvents(p, withCc, 1.8, cc64);
+        double d1 = 0.0, d2 = 0.0;
+        for (size_t i = 0; i < ref.size(); ++i) { d1 = std::max(d1, std::abs(ref[i] - host[i])); d2 = std::max(d2, std::abs(ref[i] - cc64[i])); }
+        ok &= check(d1 == 0.0 && d2 == 0.0, "tongue at its default is exactly as played (host -2e-8: " + std::to_string(d1)
+                    + ", CC28 64: " + std::to_string(d2) + ")");
+    }
+
     // Staccato self-terminates while the key is still held.
     {
         std::vector<double> x;

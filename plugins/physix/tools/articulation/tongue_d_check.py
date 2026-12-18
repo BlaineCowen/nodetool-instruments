@@ -8,9 +8,9 @@ render_brass at Tongue +1, 0, -0.5 and -1, then checks:
     lightest "d" stays a dip (-4 .. -12 dB), not a stop and not nothing;
   - click: the burst above 3 kHz at a "d" note change stays near the steady tone (a hissing
     leak once made the softest attack click louder than a "t");
-  - pitch: scale notes on the same-bore "d" path sit within 10 cents from 150 ms on. Measured
-    without vibrato (it carries on through connected notes, as a player's does) and as one
-    player (the horn preset is a detuned section, which one pitch cannot describe).
+  - pitch: scale notes on the same-bore "d" path sit within 10 cents from 150 ms on, vibrato
+    included. The horn is measured as one player: its preset is a detuned section, which one
+    pitch cannot describe (its plain tongued scale already reads 24 cents that way).
 
   usage: python tongue_d_check.py <render_brass binary> <out dir> [trumpet|trombone|horn]
   needs: numpy, soundfile, scipy
@@ -106,7 +106,7 @@ for h in [1, 0, -0.5, -1]:
     if h == -1:
         xr, sr = render("repeats_-1", h, [SCALE[4]] * 10)
         b = np.median(bursts(xr, sr, 10)); bs = np.median(bursts(xs, sr, 15))
-        xt, sr = render("tune_-1", h, SCALE, "param vibratoDepth 0\nparam ensembleSpread 0.12\n")
+        xt, sr = render("tune_-1", h, SCALE, "param ensembleSpread 0.12\n" if INST == "horn" else "")
         c = cents(xt, sr)
 check(med[1] <= med[0] + 1.0 and med[0] < med[-0.5] < med[-1], "dips get shallower from t to d: " + ", ".join(f"{k:+}: {v:.1f}" for k, v in med.items()))
 check(-12.0 <= med[-1] <= -4.0, f"lightest d is a dip, not a stop: median {med[-1]:.1f} dB (want -12 .. -4)")
