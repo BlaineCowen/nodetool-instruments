@@ -245,6 +245,7 @@ public:
         vibPhase_    = profile_.vibStartPhase;
         driftPhase_  = profile_.vibStartPhase * 0.67;
         humanised_ = params.instrument == WindInstrument::Trumpet;
+        tongueTimeScale_ = tongueTimeScaleFor(params.instrument);
         if (humanised_)
         {
             // This note's vibrato: later, shallower or deeper, a little faster or slower, any phase.
@@ -323,9 +324,10 @@ public:
         // Fitted from the articulation's own tongue (x0) toward the lightest: dwell 12 -> 0 ms,
         // release 0.4 -> 4 ms, closing 4 -> 8 ms.
         const double x0 = std::clamp(2.0 * (lineTongue - 0.5), 0.0, 1.0);
-        const double dwellSec = kTongueDwellSec * x0 * (1.0 - s);
+        // A longer tube answers a touch more slowly, so its touch lasts longer (fitted on the trumpet).
+        const double dwellSec = kTongueDwellSec * x0 * (1.0 - s) * tongueTimeScale_;
         const double openSec  = kTongueOpenSlowSec * std::pow(0.1, x0 * (1.0 - s));
-        tongue_.touch(cD, kTongueCloseSec * (1.0 + s), openSec, static_cast<int>(dwellSec * fs_), (1.0 - s) * (1.0 - s));
+        tongue_.touch(cD, kTongueCloseSec * (1.0 + s) * tongueTimeScale_, openSec, static_cast<int>(dwellSec * fs_), (1.0 - s) * (1.0 - s));
         prePending_ = false;
         if (newPitch)
             startValveTransit();
@@ -346,6 +348,17 @@ public:
     }
 
 private:
+    // How much longer a light "d" touch takes than on the trumpet: the sound in a longer tube
+    // takes longer to answer it.
+    static double tongueTimeScaleFor(WindInstrument i) noexcept
+    {
+        // Tube length against the trumpet's 1.4 m: tenor trombone 2.7 m, F horn 3.7 m. Checked with
+        // tongue_d_check.py: Tongue -0.5 / -1 then dip about as on the trumpet (-9..-12 / -6..-8 dB).
+        if (i == WindInstrument::Trombone)   return 1.9;
+        if (i == WindInstrument::FrenchHorn) return 2.6;
+        return 1.0;
+    }
+
     // The pitch side of a note change on a sounding bore: target, intonation, the measured kick
     // and settle (scaled by kickScale), and the glide.
     void retarget(int midiNote, double velocity01, double g, double kickScale) noexcept
@@ -643,7 +656,9 @@ public:
             // The intonation loop may correct again once the slur has nearly settled: the settle
             // decays for about 10 time constants, longer than a quick note, which then kept the
             // bore's untuned estimate for the whole note (10-18 cents flat above G5).
-            if (params.instrument != WindInstrument::Trumpet || std::abs(kickCents_ + settleCents_) > kSlurAdaptCents)
+            if ((params.instrument != WindInstrument::Trumpet && params.instrument != WindInstrument::Trombone
+                 && params.instrument != WindInstrument::FrenchHorn)
+                || std::abs(kickCents_ + settleCents_) > kSlurAdaptCents)
                 pitchMoving = true;
         }
         if (gestureTotal_ > 0 && (gestureSamples_ > 0 || !noteHeld_))
@@ -1372,7 +1387,8 @@ private:
     static constexpr std::array<double, kHumBands> kHumHz = { 0.7, 5.0, 20.0 };
     std::array<double, kHumBands> humAlpha_{}, humNorm_{}, humPitch_{}, humAir_{}, humLip_{};
     uint32_t humRng_ = 0x1234567u;
-    bool   humanised_ = false;   // the last noteOn drew human variation (trumpet)
+    bool   humanised_ = false;
+    double tongueTimeScale_ = 1.0;   // the light "d" touch's time, by tube length (trumpet 1)   // the last noteOn drew human variation (trumpet)
     double humVibDepth_ = 1.0, humVibRate_ = 1.0, humNoteCents_ = 0.0, humNoteCentsCur_ = 0.0;
     int    humVibWait_ = 0;
     double humFade_ = 1.0, humFadeAlpha_ = 0.0, humNoteAir_ = 0.0, humNoteAirCur_ = 0.0;

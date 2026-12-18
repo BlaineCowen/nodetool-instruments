@@ -449,7 +449,7 @@ public:
 
         // A "d" right after the previous note of the line (trumpet): the tongue only brushes the
         // air stream and the lips keep buzzing, so the note carries on on the same bore.
-        if (softness > 0.0 && !isChordNote && params_.instrument == WindInstrument::Trumpet)
+        if (softness > 0.0 && !isChordNote && lightTongueInstrument(params_.instrument))
         {
             bool anyHeld = false;
             for (const auto& hv : voices_)
@@ -856,6 +856,13 @@ private:
     const ArtVector& namedVector(int i) const noexcept
     {
         return i == kArtCustom ? params_.customArt : kNamedArts[static_cast<size_t>(i)].v;
+    }
+
+    // The solo brass that carry a light "d" on the same bore (each checked with tongue_d_check.py).
+    // Not the ensemble (section splits) and not the reed / jet instruments.
+    static constexpr bool lightTongueInstrument(WindInstrument i) noexcept
+    {
+        return i == WindInstrument::Trumpet || i == WindInstrument::Trombone || i == WindInstrument::FrenchHorn;
     }
 
     // softness (optional out): how far Velocity -> Attack / Attack Hardness moved a tongued
