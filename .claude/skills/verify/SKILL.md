@@ -38,9 +38,9 @@ Run from the repo root. Python is the modelled-instruments venv:
    articulation fails there moves with the human variation). Both in ARTICULATIONS.md.
    Any other `FAIL` line is a regression.
 
-4c. **Light "d" tongue** (Tongue d <-> t / CC28 below 0, trumpet):
-   `$PY plugins/physix/tools/articulation/tongue_d_check.py $OUT/render_brass $OUT/tongue_d` should end with
-   `tongue d check: ALL PASSED` (about 20 s). It renders a tongued crescendo scale and repeated notes at
+4c. **Light "d" tongue** (Tongue d <-> t / CC28 below 0; trumpet, trombone, horn):
+   `for i in trumpet trombone horn; do $PY plugins/physix/tools/articulation/tongue_d_check.py $OUT/render_brass $OUT/tongue_d_$i $i | tail -1; done`
+   should print `tongue d check (<instrument>): ALL PASSED` three times (about 25 s each). It renders a tongued crescendo scale and repeated notes at
    Tongue +1, 0, -0.5 and -1, and checks that the dips get shallower toward "d", that the lightest "d"
    is still a dip (about -7.5 dB), that it does not click (burst over 3 kHz at or under the steady
    tone; a hissing tongue leak once put it at +8 dB) and that the same-bore notes are in tune.
