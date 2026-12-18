@@ -66,14 +66,27 @@ PITCH_AXES={'scoop','bend','shake','halfValve','vibrato','glide','legato','lengt
 def job(args):
     ax,v,base=args
     x,sr=render(f"{ax}_{v:.2f}", f"param artA 18\nparam artB 18\n{base}param art_{ax} {v}\n"); return metrics(x,sr)
+# Known, deliberate step: legato 0 is polyphonic (new voice per note), any legato > 0 slurs
+# on one bore. The first step of the legato axis (and of blends into Legato) is exempt.
+BOUNDARY_FIRST_STEP={'axis legato','blend Sustain->Legato','blend Marcato->Legato'}
+MAX_STEP_RATIO=8.0
+# A step this small is never a jump, however small the median step is (an axis with a dead zone,
+# like tongue below 0.5 for pretongue_dB, has a near-zero median).
+MIN_JUMP={'pretongue_dB':2.0,'slurdip_dB':2.0,'accent_dB':2.0,'early_dB':2.0}
 def check(name, vals, keys, pitchcheck=True):
     ok=True; msgs=[]
     for k in keys:
         a=np.array([m[k] for m in vals]); d=np.diff(a)
-        sgn=np.sign(np.nansum(d)); bad=(np.sign(d)==-sgn)&(np.abs(d)>0.15*np.nanmax(np.abs(d)))
+        dm=d[1:] if name in BOUNDARY_FIRST_STEP else d   # direction and size exclude the boundary step
+        sgn=np.sign(np.nansum(dm)); bad=(np.sign(d)==-sgn)&(np.abs(d)>0.15*np.nanmax(np.abs(dm)))
         jump=np.nanmax(np.abs(d))/max(1e-9,np.nanmedian(np.abs(d[np.abs(d)>0])) if (np.abs(d)>0).any() else 1)
-        msgs.append(f"{k}: {a[0]:.3g}->{a[-1]:.3g}" + (" NONMONO@"+str(list(np.where(bad)[0])) if bad.any() else "") + (f" maxstep/median={jump:.1f}"))
-        ok&=not bad.any()
+        dd=np.abs(d[1:]) if name in BOUNDARY_FIRST_STEP else np.abs(d)
+        nz=dd[dd>1e-9]
+        jump=(nz.max()/np.median(nz)) if nz.size else 1.0
+        small=nz.size and nz.max()<MIN_JUMP.get(k,0.0)
+        if name in BOUNDARY_FIRST_STEP: bad[0]=False
+        msgs.append(f"{k}: {a[0]:.3g}->{a[-1]:.3g}" + (" NONMONO@"+str(list(np.where(bad)[0])) if bad.any() else "") + (f" maxstep/median={jump:.1f}") + (f" (max step {nz.max():.2g} < {MIN_JUMP[k]}, not a jump)" if small and jump>MAX_STEP_RATIO else "") + (" JUMP" if jump>MAX_STEP_RATIO and not small else ""))
+        ok&=not bad.any() and (jump<=MAX_STEP_RATIO or small)
     fin=all(m['finite']==1 and m['peak']<1.0 for m in vals)
     lock=[m['body_c'] for m in vals]
     if pitchcheck and max(abs(c) for c in lock)>40: msgs.append(f"PITCH OFF {min(lock):.0f}..{max(lock):.0f}c"); ok=False
@@ -87,7 +100,7 @@ with ThreadPoolExecutor(8) as ex:
         vals=list(ex.map(job,[(ax,v,base) for v in np.linspace(lo,hi,11)]))
         check('axis '+ax, vals, keys, ax not in PITCH_AXES)
     names=["Sustain","Legato","Portamento","Soft Attack","Detache","Marcato","Sforzando","Fortepiano","Swell","Staccato","Staccatissimo","Scoop","Fall","Doit","Shake","Flutter","Growl","Half Valve"]
-    pairs=[(0,9,['len_ms']),(1,9,['len_ms']),(6,7,['accent_dB']),(12,13,['tail_c']),(14,15,['am23']),(3,10,['rise_ms']),(8,6,['accent_dB']),(17,16,['body_c'])]
+    pairs=[(0,9,['len_ms']),(1,9,['len_ms']),(6,7,['accent_dB']),(12,13,['tail_c']),(14,15,['am23']),(3,10,['rise_ms']),(8,6,['accent_dB']),(17,16,['body_c']),(0,1,['slurdip_dB']),(5,1,['slurdip_dB'])]
     def pjob(a):
         A,B,v=a; x,sr=render(f"p{A}_{B}_{v:.2f}",f"param artA {A}\nparam artB {B}\nparam artBlend {v}\n"); return metrics(x,sr)
     for A,B,keys in pairs:

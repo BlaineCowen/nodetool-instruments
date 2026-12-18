@@ -54,6 +54,9 @@ bool applyParam(BrassParams& p, const std::string& n, double v)
     if (n == "artB")           { p.artB = static_cast<int>(v); return true; }
     if (n == "artBlend")       { p.artBlend = v; return true; }
     if (n == "velToBlend")     { p.velToBlend = v; return true; }
+    if (n == "velToDynamics")  { p.velToDynamics = v; return true; }
+    if (n == "velToAttack")    { p.velToAttack = v; return true; }
+    if (n == "attackHardness") { p.attackHardness = v; return true; }
     if (n == "muteMorph")      { p.muteMorph = v; return true; }
     if (n == "wah")            { p.wah = v; return true; }
     if (n == "bendRangeSemis") { p.bendRangeSemis = v; return true; }

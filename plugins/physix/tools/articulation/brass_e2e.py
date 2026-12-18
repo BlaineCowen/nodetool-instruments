@@ -14,7 +14,7 @@ OUT = sys.argv[1]; os.makedirs(OUT, exist_ok=True)
 VST = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(__file__), "../../../../build/plugins/physix/PhysixBrass_artefacts/Release/VST3/Physix Brass.vst3")
 NAMES = ["Sustain","Legato","Portamento","Soft Attack","Detache","Marcato","Sforzando","Fortepiano","Swell",
          "Staccato","Staccatissimo","Scoop","Fall","Doit","Shake","Flutter","Growl","Half Valve"]
-KS = 12
+KS = 0
 
 def write_smf(path, events):
     """events: (sec, bytes). Format 0, 1000 ticks per second (tpb 500 @ 120 bpm)."""

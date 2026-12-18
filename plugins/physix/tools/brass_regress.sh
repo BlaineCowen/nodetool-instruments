@@ -1,7 +1,9 @@
 #!/bin/bash
 # Regression gate for the Physix Brass articulation layer.
 # With every articulation axis at its neutral value the engine must reproduce
-# the upstream engine (nodetool-ai/nodetool-instruments 7d122b6) sample for sample.
+# the upstream engine (nodetool-ai/nodetool-instruments 7d122b6) sample for sample:
+# the ensemble patch and the solo horn, trombone, clarinet and flute. The solo trumpet was
+# retuned on purpose and is checked against a sampled trumpet by articulation/trumpet_timbre.py.
 # Builds tools/render_brass.cpp against both engines and compares the WAVs byte for byte.
 #   usage: plugins/physix/tools/brass_regress.sh [upstream-ref]
 set -euo pipefail

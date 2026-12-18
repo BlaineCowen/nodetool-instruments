@@ -1,6 +1,6 @@
-# Solo trumpet, dry: detached, overlapping, repeated notes and a chord
+# Solo flute (same phrase as trumpet_dry.txt), dry: detached, overlapping, repeated notes and a chord
 len 7
-param instrument 2
+param instrument 5
 param breathPressure 0.84
 param lipTension 0.58
 param flareBright 0.82
